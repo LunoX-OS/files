@@ -1731,30 +1731,42 @@ fn main() -> eframe::Result {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../res/lunox-files-128.png")) {
         vp = vp.with_icon(icon);
     }
-    let mut options = eframe::NativeOptions { viewport: vp, ..Default::default() };
+    let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
     // Paket 8: nur OpenGL statt aller Grafik-Schnittstellen. Gemessen: Start 0,32 statt 0,59–0,71 s,
     // Speicher ein Drittel (DX12 bzw. Vulkan laden deutlich mehr Treiber). `WGPU_BACKEND` setzt es um.
-    if std::env::var_os("WGPU_BACKEND").is_none() {
-        if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut options.wgpu_options.wgpu_setup {
-            c.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+    let secondary = args.secondary;
+    let mut start = Some((settings, picker, args.cmd));
+    let mut versuch = |backends: Option<eframe::wgpu::Backends>| {
+        let mut options = options.clone();
+        if let (Some(b), eframe::egui_wgpu::WgpuSetup::CreateNew(c)) = (backends, &mut options.wgpu_options.wgpu_setup) {
+            c.instance_descriptor.backends = b;
         }
+        let start = &mut start;
+        eframe::run_native(
+            flink_core::name::APP,
+            options,
+            Box::new(move |cc| {
+                let (settings, picker, cmd) = start.take().ok_or("Start schon verbraucht")?;
+                let mut app = App::new(cc, settings, secondary, picker, after);
+                if standby { picker::wait_for_dialog(cc.egui_ctx.clone()); }
+                // Ordner oder Suche von der Befehlszeile (z. B. Doppelklick auf einen Ordner)
+                match cmd {
+                    Some(tray::Cmd::Search(_)) | None => {}
+                    Some(c) => app.run_cmd(c),
+                }
+                Ok(Box::new(app))
+            }),
+        )
+    };
+    let vorgegeben = std::env::var_os("WGPU_BACKEND").is_some();
+    let mut gestartet = versuch((!vorgegeben).then_some(eframe::wgpu::Backends::GL));
+    // Ohne Grafiktreiber (virtuelle Maschine, Fernzugriff, frischer PC) gibt es kein OpenGL, DirectX 12
+    // geht dort trotzdem. eframe behält die Ereignisschleife, darum klappt ein zweiter Lauf im selben Prozess.
+    if gestartet.is_err() && !vorgegeben {
+        gestartet = versuch(Some(eframe::wgpu::Backends::DX12));
     }
-    let gestartet = eframe::run_native(
-        flink_core::name::APP,
-        options,
-        Box::new(move |cc| {
-            let mut app = App::new(cc, settings, args.secondary, picker, after);
-            if standby { picker::wait_for_dialog(cc.egui_ctx.clone()); }
-            // Ordner oder Suche von der Befehlszeile (z. B. Doppelklick auf einen Ordner)
-            match args.cmd {
-                Some(tray::Cmd::Search(_)) | None => {}
-                Some(c) => app.run_cmd(c),
-            }
-            Ok(Box::new(app))
-        }),
-    );
     if let Err(e) = &gestartet {
-        // ohne Grafiktreiber (virtuelle Maschine, Fernzugriff) bliebe es sonst stumm
+        // bliebe es sonst stumm
         titlebar::meldung(&format!("Lunox Files kann nicht starten: {e}"));
     }
     gestartet
