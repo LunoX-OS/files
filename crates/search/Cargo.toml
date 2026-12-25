@@ -1,0 +1,20 @@
+[package]
+name = "flink-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flink-core = { path = "../core" }
+memchr = "2"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+]

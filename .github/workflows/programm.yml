@@ -1,0 +1,63 @@
+name: Programm bauen
+# Nur von Hand: baut das Programm und legt einen Release-Entwurf an. Öffentlich wird er erst durch einen Klick.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Lizenzliste erneuern
+        run: python .github/lizenzliste.py flink "Lunox Files" app/res/lizenzen/pakete.txt
+      - name: Bauen
+        run: |
+          cargo build --release --locked -p flink
+          if ($LASTEXITCODE) { exit 1 }
+          $exe = @(Get-ChildItem target/release/*.exe)
+          if ($exe.Count -ne 1) { throw "Genau eine exe erwartet, gefunden: $($exe.Name)" }
+          New-Item -ItemType Directory aus | Out-Null
+          Copy-Item $exe[0] "aus/Lunox-Files.exe"
+          Copy-Item "app/res/lizenzen/pakete.txt" "aus/Lunox-Files-Licenses.txt"
+          $h = (Get-FileHash "aus/Lunox-Files.exe").Hash.ToLower()
+          "$h  Lunox-Files.exe" | Set-Content aus/SHA256SUMS.txt
+      - name: Starten und ansehen
+        # Frischer Windows-Rechner ohne Lunox: läuft das Programm nach 30 Sekunden noch?
+        run: |
+          $p = Start-Process "aus/Lunox-Files.exe" -PassThru -RedirectStandardError fehler.txt
+          $null = $p.Handle
+          Start-Sleep 30
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $f = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $b = New-Object System.Drawing.Bitmap $f.Width, $f.Height
+          [System.Drawing.Graphics]::FromImage($b).CopyFromScreen($f.Location, [System.Drawing.Point]::Empty, $f.Size)
+          $b.Save("$pwd/start.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+          "BILD " + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd/start.jpg"))
+          Get-Content fehler.txt
+          $p.Refresh()
+          if ($p.HasExited) { throw "Nach dem Start beendet, Code $($p.ExitCode)" }
+          "Läuft: Fenster '$($p.MainWindowTitle)', $([int]($p.WorkingSet64 / 1MB)) MB, antwortet $($p.Responding)"
+          Stop-Process $p
+      - name: Microsoft Defender
+        run: |
+          $mp = "$env:ProgramFiles/Windows Defender/MpCmdRun.exe"
+          & $mp -SignatureUpdate
+          & $mp -Scan -ScanType 3 -File "$pwd\aus\Lunox-Files.exe" -DisableRemediation
+          if ($LASTEXITCODE) { throw "Defender meldet etwas oder konnte nicht prüfen, Code $LASTEXITCODE" }
+      # Herkunftsnachweis gibt GitHub kostenlos nur für öffentliche Repos
+      - uses: actions/attest@v4
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: aus/*.exe
+      - name: Entwurf anlegen
+        run: |
+          $v = "v" + (Get-Date -Format "yyyy.MM.dd.HHmm")
+          gh release create $v (Get-ChildItem aus/*).FullName --draft --title $v --notes-file .github/release.md --target $env:GITHUB_SHA
+          if ($LASTEXITCODE) { exit 1 }

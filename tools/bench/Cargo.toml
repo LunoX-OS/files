@@ -1,0 +1,8 @@
+[package]
+name = "flink-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flink-core = { path = "../../crates/core" }
