@@ -43,6 +43,18 @@ jobs:
           Get-Content fehler.txt
           $p.Refresh()
           if ($p.HasExited) { throw "Nach dem Start beendet, Code $($p.ExitCode)" }
+          # Auch ein Hinweisfenster „kann nicht starten“ hält das Programm am Leben, zählt aber nicht als gestartet
+          Add-Type -Namespace Lunox -Name Fenster -MemberDefinition @'
+          [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr eltern, IntPtr nach, string klasse, string titel);
+          [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr fenster, out uint prozess);
+          '@
+          $eigene = (Get-Process "Lunox-Files").Id
+          $h = [IntPtr]::Zero
+          while (($h = [Lunox.Fenster]::FindWindowEx([IntPtr]::Zero, $h, "#32770", [NullString]::Value)) -ne [IntPtr]::Zero) {
+            $wem = [uint32]0
+            [void][Lunox.Fenster]::GetWindowThreadProcessId($h, [ref]$wem)
+            if ($wem -in $eigene) { throw "Zeigt beim Start eine Meldung statt des Programms, siehe BILD" }
+          }
           "Läuft: Fenster '$($p.MainWindowTitle)', $([int]($p.WorkingSet64 / 1MB)) MB, antwortet $($p.Responding)"
           Stop-Process $p
       - name: Microsoft Defender
