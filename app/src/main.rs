@@ -13,9 +13,11 @@ mod explorer;
 mod picker;
 mod forward;
 mod grund;
+mod jahreszeit;
 mod icons;
 mod intro;
 mod look;
+mod neu;
 mod keys;
 mod ops;
 mod places;
@@ -65,6 +67,9 @@ pub struct App {
     card: Option<[bool; 3]>,
     /// Neue Fassung, vom Laufwerks-Faden gefunden.
     update: Arc<Mutex<Option<fassung::Fassung>>>,
+    /// Mit dem Setup installiert, Hauptfenster: nur dann wird nach neuen Versionen gefragt.
+    neu_moeglich: bool,
+    neu_antwort: Arc<Mutex<Option<String>>>,
     /// Übergabe läuft: ab hier gehören die Einstellungen der neuen Fassung.
     handover: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// Nach einem Wechsel: Nummer der alten Fassung, bis sie zu Ende ist.
@@ -124,12 +129,23 @@ struct SysPanel {
 /// Aussehen anwenden: im Look „Lunox" der gemeinsame Look, falls es einen gibt, sonst das eigene.
 fn apply_look(ctx: &egui::Context, s: &Settings, shared: &look::Stand) {
     let l = shared_look(s, shared);
+    let polar = theme::look() == theme::LUNOX && l.map_or(s.polar, |l| l.stil == "polar");
+    theme::set_polar(polar);
     theme::apply(ctx, l.map_or(s.light, |l| l.hell), s.accent, l.map(|l| l.farbton));
     relief::setzen(l.map_or_else(|| own_relief(s), |l| l.relief));
     // `bewegung` 0: nichts blendet oder gleitet
     let ruhe = if l.is_some_and(|l| l.bewegung < 1.0) { 0.0 } else { egui::Style::default().animation_time };
     ctx.global_style_mut(|s| s.animation_time = ruhe);
-    grund::setzen(l.map_or(grund::Werte::NORMAL, |l| l.grund), l.map_or_else(|| theme::hue_of(theme::accent_index() as usize), |l| l.farbton));
+    let mut g = l.map_or(grund::Werte::NORMAL, |l| l.grund);
+    let mut zeit = None;
+    if polar {
+        g = grund::Werte { bild: grund::POLAR, ecken: 56.0, ..grund::Werte::NORMAL };
+        let name = l.map_or(s.jahreszeit.as_str(), |l| l.jahreszeit);
+        let bewegt = s.bewegt && l.is_none_or(|l| l.bewegung >= 1.0 && l.hg_tempo > 0.0);
+        zeit = jahreszeit::art(name, sys::monat()).map(|a| (a, bewegt));
+    }
+    grund::jahreszeit(zeit);
+    grund::setzen(g, l.map_or_else(|| theme::hue_of(theme::accent_index() as usize), |l| l.farbton));
 }
 
 /// Vergrößerung aus der gemeinsamen Größe aller Lunox-Programme, 1.0 ohne.
@@ -314,6 +330,7 @@ impl App {
         let mut places = sys::places();
         places.extend(places::sidebar_places());
         let search_state = search::Search::new(waker.clone(), secondary);
+        let neu_moeglich = !secondary && picker.is_none() && !devshot::an() && neu::mit_setup();
         let mut app = App {
             closed: Vec::new(),
             recent: Vec::new(),
@@ -326,6 +343,8 @@ impl App {
             shared,
             card: None,
             update,
+            neu_moeglich,
+            neu_antwort: Default::default(),
             handover: None,
             after,
             frames: 0,
@@ -500,6 +519,19 @@ impl App {
         self.change_look(ctx, |s| s.accent = i, |l| l.farbton = theme::hue_of(i as usize));
     }
 
+    /// Einmal: „Polarlicht“ auch dort, wo der gemeinsame Look gilt. Nur für dieses Programm, andere kennen es noch nicht.
+    fn polar_einmal(&mut self, ctx: &egui::Context) {
+        if self.settings.polar_gesetzt || self.secondary || self.picker.is_some() {
+            return;
+        }
+        if let Some(l) = shared_look(&self.settings, &self.shared) {
+            self.shared.umstellen(look::Look { stil: "polar", hell: false, ..l });
+            apply_look(ctx, &self.settings, &self.shared);
+            // erst jetzt: War die Datei beim Start kurz gesperrt, kommt es später
+            self.settings.polar_gesetzt = true;
+        }
+    }
+
     /// Regler für die Knöpfe und „Wie alle".
     fn look_ui(&mut self, ui: &mut egui::Ui) {
         if self.settings.look != theme::LUNOX {
@@ -511,22 +543,40 @@ impl App {
                 apply_look(ui.ctx(), &self.settings, &self.shared);
             }
         }
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new("Knöpfe (Doppelklick: normal)").size(12.0).weak());
-        let mut w = shared_look(&self.settings, &self.shared).map_or_else(|| own_relief(&self.settings), |l| l.relief);
-        let before = w;
-        let n = relief::Werte::NORMAL;
-        relief::regler(ui, "Tiefe", &mut w.tiefe, n.tiefe);
-        relief::regler(ui, "Glanz", &mut w.glanz, n.glanz);
-        relief::regler(ui, "Licht", &mut w.licht, n.licht);
-        relief::regler(ui, "Ecken", &mut w.ecken, n.ecken);
-        if w != before {
-            self.change_look(
-                ui.ctx(),
-                |s| (s.relief, s.relief_glanz, s.relief_licht, s.relief_ecken) = (w.tiefe, w.glanz, w.licht, w.ecken),
-                |l| l.relief = w,
-            );
+        let l = shared_look(&self.settings, &self.shared);
+        let mut polar = l.map_or(self.settings.polar, |l| l.stil == "polar");
+        if relief::schalter(ui, &mut polar, "Polarlicht").changed() {
+            self.change_look(ui.ctx(), |s| s.polar = polar, |l| l.stil = if polar { "polar" } else { "glas" });
         }
+        if polar {
+            let jetzt = l.map_or(self.settings.jahreszeit.as_str(), |l| l.jahreszeit);
+            let jetzt = jahreszeit::NAMEN.iter().position(|n| *n == jetzt).or(Some(0));
+            if let Some(i) = relief::umschalter(ui, "jahreszeit", &["Auto", "Winter", "Frühl.", "Sommer", "Herbst", "Aus"], jetzt) {
+                let n = jahreszeit::NAMEN[i];
+                self.change_look(ui.ctx(), |s| s.jahreszeit = n.into(), |l| l.jahreszeit = n);
+            }
+            if relief::schalter(ui, &mut self.settings.bewegt, "Jahreszeit bewegt sich").changed() {
+                apply_look(ui.ctx(), &self.settings, &self.shared);
+            }
+        }
+        ui.add_space(4.0);
+        // zugeklappt: Sonst füllt das Menü fast die ganze Fensterhöhe
+        ui.collapsing("Knöpfe anpassen (Doppelklick: normal)", |ui| {
+            let mut w = shared_look(&self.settings, &self.shared).map_or_else(|| own_relief(&self.settings), |l| l.relief);
+            let before = w;
+            let n = relief::Werte::NORMAL;
+            relief::regler(ui, "Tiefe", &mut w.tiefe, n.tiefe);
+            relief::regler(ui, "Glanz", &mut w.glanz, n.glanz);
+            relief::regler(ui, "Licht", &mut w.licht, n.licht);
+            relief::regler(ui, "Ecken", &mut w.ecken, n.ecken);
+            if w != before {
+                self.change_look(
+                    ui.ctx(),
+                    |s| (s.relief, s.relief_glanz, s.relief_licht, s.relief_ecken) = (w.tiefe, w.glanz, w.licht, w.ecken),
+                    |l| l.relief = w,
+                );
+            }
+        });
     }
 
     /// Schalter, die Lunox OS von außen umstellen darf. Unbekanntes und falsche Werte werden übergangen.
@@ -577,6 +627,29 @@ impl App {
         std::thread::spawn(move || {
             let _ = tx.send(fassung::wechseln(&f, look::KENNUNG, &[]));
             ctx.request_repaint();
+        });
+    }
+
+    /// Höchstens einmal am Tag nach der neuesten Marke fragen, die Antwort merken.
+    fn neu_frame(&mut self, ctx: &egui::Context) {
+        if let Some(m) = self.neu_antwort.lock().unwrap().take() {
+            self.settings.neu_marke = m;
+        }
+        if !self.neu_moeglich || !self.settings.neu_fragen {
+            return;
+        }
+        let jetzt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if !neu::faellig(self.settings.neu_gefragt, jetzt) {
+            return;
+        }
+        self.settings.neu_gefragt = jetzt;
+        self.save_settings(true);
+        let (antwort, ctx) = (self.neu_antwort.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            if let Some(m) = neu::fragen() {
+                *antwort.lock().unwrap() = Some(m);
+                ctx.request_repaint();
+            }
         });
     }
 
@@ -721,6 +794,9 @@ impl App {
                         sp.autostart = system::autostart_on();
                     }
                 });
+                if self.neu_moeglich {
+                    relief::schalter(ui, &mut self.settings.neu_fragen, "Von selbst nach neuen Versionen sehen");
+                }
                 ui.add_space(4.0);
                 ui.strong("Explorer ersetzen");
                 ui.add_enabled_ui(exe.is_some(), |ui| {
@@ -1069,7 +1145,7 @@ fn status_bar(ui: &mut egui::Ui, tab: &mut Tab, show_hidden: bool, sizes: &dirsi
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some((m, at)) = &tab.message {
                     if at.elapsed() < Duration::from_secs(5) {
-                        ui.label(egui::RichText::new(m).color(accent()));
+                        ui.label(egui::RichText::new(m).color(crate::theme::accent_text()));
                         ui.ctx().request_repaint_after(Duration::from_millis(500));
                     }
                 }
@@ -1139,7 +1215,7 @@ fn status_bar(ui: &mut egui::Ui, tab: &mut Tab, show_hidden: bool, sizes: &dirsi
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some((m, at)) = &tab.message {
                 if at.elapsed() < Duration::from_secs(5) {
-                    ui.label(egui::RichText::new(m).color(accent()));
+                    ui.label(egui::RichText::new(m).color(crate::theme::accent_text()));
                     ui.ctx().request_repaint_after(Duration::from_millis(500));
                 }
             }
@@ -1175,6 +1251,7 @@ impl eframe::App for App {
         }
         let ctx = ui.ctx().clone();
         self.version_frame(&ctx);
+        self.neu_frame(&ctx);
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F11)) {
             titlebar::vollbild(&ctx, !titlebar::ist_vollbild());
         }
@@ -1208,6 +1285,7 @@ impl eframe::App for App {
         if self.shared.bild(&ctx) {
             apply_look(&ctx, &self.settings, &self.shared);
         }
+        self.polar_einmal(&ctx);
         if theme::geraet() {
             theme::backdrop(&ctx);
         }
@@ -1395,6 +1473,16 @@ impl eframe::App for App {
                     }
                     ui.add_space(4.0);
                 }
+                let marke = neu::marke(&self.settings.neu_marke).filter(|m| *m > fassung::eigene() && self.neu_moeglich && self.settings.neu_fragen);
+                if let Some(m) = marke {
+                    let wann = fassung::wann(m);
+                    ui.add_space(4.0);
+                    ui.label(format!("Neue Version vom {} da", wann.split(',').next().unwrap_or_default()));
+                    if relief::knopf(ui, "Zur Download-Seite", true).clicked() {
+                        sys::open_path(std::path::Path::new(neu::SEITE));
+                    }
+                    ui.add_space(4.0);
+                }
                 ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     chrome::sidebar(ui, &pins, &places, &drives, &cur, &self.recent, &self.colors, &mut side_acts);
                 });
@@ -1510,6 +1598,10 @@ impl eframe::App for App {
     /// Nach Ziehen aus Flink heraus verschluckt OLE das Loslassen der Maustaste: hier nachreichen.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         devshot::input(raw);
+        // Damit löscht egui in Textfeldern Zeichen, Wort oder Zeilenrest. Unter Windows erwartet das niemand.
+        if _ctx.text_edit_focused() {
+            raw.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::H | egui::Key::K | egui::Key::U | egui::Key::W, modifiers, .. } if modifiers.ctrl));
+        }
         if shellhost::take_release() {
             raw.events.push(egui::Event::PointerButton {
                 pos: shellhost::cursor_points(),
@@ -1649,6 +1741,7 @@ fn main() -> eframe::Result {
         }
         _ => {}
     }
+    tray::setup_sperre(look::KENNUNG);
     let mut args = parse_args();
     let mut picker = None;
     let standby = std::env::args().nth(1).as_deref() == Some("--auswahl-bereit");
@@ -1666,6 +1759,8 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
+    // Ein Prüfbild rührt das laufende Programm nicht an
+    args.secondary |= devshot::an();
     // Eine Instanz: läuft Flink schon, bekommt es den Auftrag und dieser Start endet sofort.
     let after = std::env::args().skip_while(|a| a != "--nach").nth(1).and_then(|p| p.parse::<u32>().ok()).filter(|_| !args.secondary);
     if after.is_some() {
@@ -1731,7 +1826,7 @@ fn main() -> eframe::Result {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../res/lunox-files-128.png")) {
         vp = vp.with_icon(icon);
     }
-    let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
+    let options = eframe::NativeOptions { viewport: devshot::verstecken(vp), ..Default::default() };
     // Paket 8: nur OpenGL statt aller Grafik-Schnittstellen. Gemessen: Start 0,32 statt 0,59–0,71 s,
     // Speicher ein Drittel (DX12 bzw. Vulkan laden deutlich mehr Treiber). `WGPU_BACKEND` setzt es um.
     let secondary = args.secondary;

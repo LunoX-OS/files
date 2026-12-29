@@ -7,7 +7,7 @@
 
 use crate::icons::{self, Icons};
 use crate::tab::Tab;
-use crate::view::{self, accent, row_h};
+use crate::view::{self, row_h};
 use crate::{sys, App};
 use egui::{pos2, vec2, Color32, CornerRadius, Key, Modifiers, Rect, Sense, Stroke, Ui};
 use flink_core::sort::fold;
@@ -223,7 +223,7 @@ impl Search {
                         })
                         .collect();
                     if !scanning.is_empty() {
-                        ui.label(egui::RichText::new(format!("  ·  {}", scanning.join(", "))).color(accent()));
+                        ui.label(egui::RichText::new(format!("  ·  {}", scanning.join(", "))).color(crate::theme::accent_text()));
                         ui.ctx().request_repaint_after(Duration::from_millis(300));
                     }
                 }

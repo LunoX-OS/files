@@ -4,6 +4,7 @@
 
 use crate::gemeinsam::{self, Fehler, Felder, Gemeinsam, Stempel};
 use crate::grund;
+use crate::jahreszeit::NAMEN;
 use crate::relief::Werte;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -25,13 +26,19 @@ pub struct Look {
     /// Gemeinsame Oberflächengröße in Prozent (75 bis 130), hier nur gelesen.
     pub groesse: f32,
     /// Schlicht oder Glas, und wie viel sich bewegt: nur für `wirksam`, hier nur gelesen.
-    pub schlicht: bool,
+    /// "glas", "schlicht" oder "polar".
+    pub stil: &'static str,
     pub bewegung: f32,
+    /// Tempo des Grundes und was in „Polarlicht“ fällt (`jahreszeit::NAMEN`).
+    pub hg_tempo: f32,
+    pub jahreszeit: &'static str,
 }
+
+pub const STILE: [&str; 3] = ["glas", "schlicht", "polar"];
 
 impl Default for Look {
     fn default() -> Self {
-        Look { hell: false, farbton: 0.0, relief: Werte::NORMAL, grund: grund::Werte::NORMAL, groesse: 100.0, schlicht: false, bewegung: 50.0 }
+        Look { hell: false, farbton: 0.0, relief: Werte::NORMAL, grund: grund::Werte::NORMAL, groesse: 100.0, stil: STILE[0], bewegung: 50.0, hg_tempo: 50.0, jahreszeit: NAMEN[0] }
     }
 }
 
@@ -42,7 +49,8 @@ impl Look {
             "relief_glanz": r.glanz, "relief_licht": r.licht, "relief_ecken": r.ecken,
             "hintergrund": g.bild, "hg_staerke": g.staerke, "toenung": g.toenung, "unschaerfe": g.unschaerfe,
             "brechung": g.brechung, "schatten": g.schatten, "ecken": g.ecken,
-            "groesse": self.groesse, "stil": if self.schlicht { "schlicht" } else { "glas" }, "bewegung": self.bewegung });
+            "groesse": self.groesse, "stil": self.stil, "bewegung": self.bewegung,
+            "hg_tempo": self.hg_tempo, "jahreszeit": self.jahreszeit });
         v.as_object().cloned().unwrap_or_default()
     }
     fn aus(f: &Felder) -> Look {
@@ -66,10 +74,18 @@ impl Look {
                 ecken: zahl("ecken", 100.0),
             },
             groesse: f.get("groesse").and_then(Value::as_f64).map_or(100.0, |x| (x as f32).clamp(75.0, 130.0)),
-            schlicht: f.get("stil").and_then(Value::as_str) == Some("schlicht"),
+            stil: wahl(f, "stil", &STILE),
             bewegung: zahl("bewegung", 100.0),
+            hg_tempo: zahl("hg_tempo", 100.0),
+            jahreszeit: wahl(f, "jahreszeit", &NAMEN),
         }
     }
+}
+
+/// Der Eintrag, wenn er bekannt ist, sonst der erste.
+pub fn wahl(f: &Felder, name: &str, bekannt: &[&'static str]) -> &'static str {
+    let wert = f.get(name).and_then(Value::as_str);
+    bekannt.iter().find(|b| Some(**b) == wert).copied().unwrap_or(bekannt[0])
 }
 
 /// `None`, wenn Lunox Files sein eigenes Aussehen nimmt. Ohne Eintrag folgt es.
@@ -89,12 +105,22 @@ enum Aenderung {
     Eigenes,
 }
 
+/// Ausnahmen, die die anderen Programme nicht kennen: Sie zählen bei „Wie alle“ nicht und bleiben dort stehen.
+fn nur_hier(feld: &str, wert: &Value) -> bool {
+    feld == "jahreszeit" || (feld == "stil" && wert.as_str() == Some("polar"))
+}
+
 fn anwenden(g: &mut Gemeinsam, a: &Aenderung) {
     match a {
         Aenderung::Feld(n, v) => g.abweichen(KENNUNG, n, v.clone()),
         Aenderung::WieAlle => {
             g.folgen(KENNUNG, true);
+            // „Polarlicht“ und die Jahreszeit kennen die anderen noch nicht: Sie bleiben
+            let bleibt: Vec<(String, Value)> = g.ausnahmen(KENNUNG).into_iter().flatten().filter(|(n, v)| nur_hier(n, v)).map(|(n, v)| (n.clone(), v.clone())).collect();
             g.ausnahmen_weg(KENNUNG);
+            for (n, v) in bleibt {
+                g.ausnahme(KENNUNG, &n, Some(v));
+            }
         }
         Aenderung::Eigenes => g.folgen(KENNUNG, false),
     }
@@ -191,7 +217,7 @@ impl Stand {
     /// Gibt es einen gemeinsamen Look, und gilt er hier ohne Ausnahme?
     pub fn wie_alle(&self) -> Option<bool> {
         let g = self.datei.as_ref().filter(|g| g.aussehen().is_some())?;
-        Some(g.folgt(KENNUNG).unwrap_or(true) && g.ausnahmen(KENNUNG).is_none_or(|a| a.is_empty()))
+        Some(g.folgt(KENNUNG).unwrap_or(true) && g.ausnahmen(KENNUNG).is_none_or(|a| a.iter().all(|(n, v)| nur_hier(n, v))))
     }
 
     /// Umgestellt, während das Programm folgt: wird eine Ausnahme nur für dieses Programm.
@@ -288,6 +314,18 @@ mod tests {
         let l = look(&g).unwrap();
         assert!(l.hell && l.farbton == 120.0 && l.relief.tiefe == 80.0 && l.relief.licht == 25.0);
         assert!(l.grund.bild == "rauchrot" && l.grund.toenung == 0.0 && l.grund.staerke == 100.0);
+        assert_eq!((l.stil, l.jahreszeit, l.hg_tempo), ("glas", "auto", 50.0));
+        // „Polarlicht“ gilt nur hier und bleibt beim Schreiben erhalten
+        let mut p = Stand { datei: Some(g.clone()), ..Default::default() };
+        p.umstellen(Look { stil: "polar", ..l });
+        assert!(p.look().unwrap().stil == "polar" && p.offen.len() == 1);
+        assert_eq!(p.wie_alle(), Some(true));
+        let pl = p.look().unwrap();
+        p.umstellen(Look { jahreszeit: "winter", ..pl });
+        assert_eq!(p.wie_alle(), Some(true));
+        p.wie_alle_setzen(true);
+        let pl = p.look().unwrap();
+        assert_eq!((pl.stil, pl.jahreszeit), ("polar", "winter"));
         let mut s = Stand { datei: Some(g), ..Default::default() };
         assert_eq!(s.wie_alle(), Some(true));
         s.umstellen(Look { hell: false, ..l });

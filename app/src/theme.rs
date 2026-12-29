@@ -18,6 +18,8 @@ pub const ACCENTS: [(&str, Color32); 5] = [
 static ACCENT_IDX: AtomicU8 = AtomicU8::new(0);
 static DARK: AtomicBool = AtomicBool::new(true);
 static LOOK: AtomicU8 = AtomicU8::new(0);
+/// Im Look „Lunox“: der Stil „Polarlicht“.
+static POLARLICHT: AtomicBool = AtomicBool::new(false);
 /// Akzent aus dem gemeinsamen Farbton (0 = keiner, dann gilt `ACCENT_IDX`): Warn-Bit, dann RGB.
 static HUE_ACCENT: AtomicU32 = AtomicU32::new(0);
 
@@ -28,6 +30,19 @@ pub const LUNOX: u8 = 4;
 /// Akzent dazu.
 pub const SIGNALROT: u8 = 4;
 /// Standard bleibt Klassisch; „Glut" läuft mit Bewegung (Hintergrund, Funken).
+
+pub fn set_polar(an: bool) {
+    POLARLICHT.store(an, Ordering::Relaxed);
+}
+
+pub fn polar() -> bool {
+    look() == LUNOX && POLARLICHT.load(Ordering::Relaxed)
+}
+
+/// Zweitfarbe von „Polarlicht“ für Messwerte: Mint.
+pub fn messfarbe() -> Color32 {
+    if is_dark() { Color32::from_rgb(126, 233, 201) } else { Color32::from_rgb(0, 121, 91) }
+}
 
 pub fn set_look(i: u8) {
     LOOK.store(i.min(LOOKS.len() as u8 - 1), Ordering::Relaxed);
@@ -139,6 +154,10 @@ pub fn paint_selection(p: &egui::Painter, rect: Rect, bar_h: f32) {
             p.rect_filled(bar.expand2(vec2(4.0, 2.0)), CornerRadius::same(5), accent_a(34));
             p.rect_filled(bar, CornerRadius::same(2), accent());
         }
+        // Gewählte Dateizeile in Petrol statt Rot
+        LUNOX if bar_h == 0.0 && polar() && dark => {
+            p.rect_filled(rect, r, Color32::from_rgba_unmultiplied(38, 129, 151, 128));
+        }
         // Nur Seitenleiste (mit Strich): Dateizeilen bleiben flach und ruhig
         LUNOX if bar_h > 0.0 && crate::relief::an() => {
             // Eingedrückt mit leuchtendem Strich davor, wie in Lunox Deck
@@ -215,7 +234,8 @@ pub fn accent_a(a: u8) -> Color32 {
 
 /// Akzent als Text auf hellem Grund etwas dunkler, damit er lesbar bleibt.
 pub fn accent_text() -> Color32 {
-    if is_dark() { accent() } else { accent().lerp_to_gamma(Color32::BLACK, 0.18) }
+    // auf Petrol ist das satte Rot zu schwach: so weit aufhellen, bis es lesbar ist
+    if polar() && is_dark() { readable(accent(), pal().field) } else if is_dark() { accent() } else { accent().lerp_to_gamma(Color32::BLACK, 0.18) }
 }
 
 pub fn is_dark() -> bool {
@@ -260,7 +280,14 @@ pub fn lunox_faint(hell: bool) -> Color32 {
 }
 
 pub fn pal() -> Pal {
-    if look() == LUNOX && is_dark() {
+    if polar() && is_dark() {
+        Pal {
+            base: Color32::from_rgb(3, 27, 33), side: Color32::from_rgb(14, 50, 60), surface: Color32::from_rgb(22, 63, 74),
+            field: Color32::from_rgb(34, 77, 88), raised: Color32::from_rgb(24, 66, 77), hover: Color32::from_white_alpha(16),
+            line: Color32::from_white_alpha(28), text: Color32::from_rgb(232, 242, 244), strong: Color32::WHITE,
+            weak: Color32::from_rgb(205, 224, 229), faint: Color32::from_rgb(188, 212, 219),
+        }
+    } else if look() == LUNOX && is_dark() {
         Pal {
             base: Color32::from_rgb(10, 8, 10), side: Color32::from_rgb(16, 13, 16), surface: Color32::from_rgb(24, 21, 24),
             field: Color32::from_rgb(38, 34, 38), raised: Color32::from_rgb(35, 31, 35), hover: Color32::from_white_alpha(12),
@@ -362,7 +389,7 @@ pub fn apply(ctx: &egui::Context, light: bool, accent_idx: u8, hue: Option<f32>)
     v.widgets.inactive.weak_bg_fill = p.field;
     v.widgets.inactive.bg_fill = p.field;
     v.widgets.inactive.bg_stroke = Stroke::NONE;
-    v.widgets.hovered.weak_bg_fill = if light { Color32::from_rgb(230, 232, 238) } else { Color32::from_rgb(40, 43, 51) };
+    v.widgets.hovered.weak_bg_fill = if polar() && !light { Color32::from_rgb(44, 90, 102) } else if light { Color32::from_rgb(230, 232, 238) } else { Color32::from_rgb(40, 43, 51) };
     v.widgets.hovered.bg_fill = v.widgets.hovered.weak_bg_fill;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.line);
     v.widgets.active.weak_bg_fill = accent_a(60);

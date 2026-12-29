@@ -1,15 +1,24 @@
-name: Programm bauen
-# Nur von Hand: baut das Programm und legt einen Release-Entwurf an. Öffentlich wird er erst durch einen Klick.
+name: Setup bauen
+# Nur von Hand: baut das Programm, packt es ins Setup, probiert beides aus und legt einen Release-Entwurf an.
+# Öffentlich wird er erst durch einen Klick.
 on:
   workflow_dispatch:
+    inputs:
+      titel:
+        description: Titel der Veröffentlichung
+        default: "Lunox Files 1.0"
 permissions:
   contents: write
   id-token: write
   attestations: write
   artifact-metadata: write
+env:
+  INNO: https://github.com/jrsoftware/issrc/releases/download/is-7_0_2/innosetup-7.0.2-x64.exe
+  INNO_SHA256: 5ad54ca3def786f8f4212552e54cc6d8d61329e2d24a1cfee0571d42c2684ff1
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -17,59 +26,103 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Lizenzliste erneuern
         run: python .github/lizenzliste.py flink "Lunox Files" app/res/lizenzen/pakete.txt
-      - name: Bauen
+      - name: Programm bauen
         run: |
           cargo build --release --locked -p flink
           if ($LASTEXITCODE) { exit 1 }
           $exe = @(Get-ChildItem target/release/*.exe)
           if ($exe.Count -ne 1) { throw "Genau eine exe erwartet, gefunden: $($exe.Name)" }
-          New-Item -ItemType Directory aus | Out-Null
-          Copy-Item $exe[0] "aus/Lunox-Files.exe"
+          New-Item -ItemType Directory aus, roh | Out-Null
+          Copy-Item $exe[0] "roh/Lunox Files.exe"
           Copy-Item "app/res/lizenzen/pakete.txt" "aus/Lunox-Files-Licenses.txt"
-          $h = (Get-FileHash "aus/Lunox-Files.exe").Hash.ToLower()
-          "$h  Lunox-Files.exe" | Set-Content aus/SHA256SUMS.txt
-      - name: Starten und ansehen
-        # Frischer Windows-Rechner ohne Lunox: läuft das Programm nach 30 Sekunden noch?
+          # Die Marke ist genau die Dateiversion der exe, daran erkennt das Programm eine neuere Fassung
+          $d = (Get-Item "roh/Lunox Files.exe").VersionInfo
+          $v = "v$($d.FileMajorPart).$($d.FileMinorPart).$($d.FileBuildPart).$($d.FilePrivatePart)"
+          if ($v -notmatch '^v20\d\d\.\d{3,4}\.\d+\.\d+$') { throw "Unerwartete Dateiversion: $v" }
+          "MARKE=$v" | Add-Content $env:GITHUB_ENV
+          $v
+      - name: Setup bauen
         run: |
-          $p = Start-Process "aus/Lunox-Files.exe" -PassThru -RedirectStandardError fehler.txt
-          $null = $p.Handle
-          Start-Sleep 30
+          curl.exe -fsSL --retry 3 -o inno.exe $env:INNO
+          if ((Get-FileHash inno.exe).Hash -ne $env:INNO_SHA256) { throw "Inno Setup ist nicht die geprüfte Datei" }
+          $p = Start-Process "$pwd\inno.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=$env:RUNNER_TEMP\inno" -PassThru -Wait
+          if ($p.ExitCode) { throw "Inno Setup ließ sich nicht einrichten, Code $($p.ExitCode)" }
+          & "$env:RUNNER_TEMP\inno\ISCC.exe" /Qp "/DExe=$pwd\roh\Lunox Files.exe" "/DSymbol=$pwd\app/res/lunox-files.ico" "/O$pwd\aus" "/FLunox-Files-Setup" setup\files.iss
+          if ($LASTEXITCODE) { exit 1 }
+          $h = (Get-FileHash "aus/Lunox-Files-Setup.exe").Hash.ToLower()
+          "$h  Lunox-Files-Setup.exe" | Set-Content aus/SHA256SUMS.txt
+      - name: Installieren, ansehen, entfernen
+        # Frischer Windows-Rechner ohne Lunox. Das Setup meldet 0 nur, wenn das Programm sein Fenster gezeigt hat.
+        run: |
+          $ort = "$env:LOCALAPPDATA\Programs\Lunox OS"
+          $s = Start-Process "aus\Lunox-Files-Setup.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=setup.log" -PassThru
+          $null = $s.Handle
+          # Zeigt das Programm eine Meldung, wartet das Setup, bis sie jemand schließt. Dann sieht man sie auf dem Bild.
+          $fertig = $s.WaitForExit(180000)
+          Start-Sleep 10
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $f = [System.Windows.Forms.SystemInformation]::VirtualScreen
           $b = New-Object System.Drawing.Bitmap $f.Width, $f.Height
           [System.Drawing.Graphics]::FromImage($b).CopyFromScreen($f.Location, [System.Drawing.Point]::Empty, $f.Size)
           $b.Save("$pwd/start.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
           "BILD " + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd/start.jpg"))
-          Get-Content fehler.txt
-          $p.Refresh()
-          if ($p.HasExited) { throw "Nach dem Start beendet, Code $($p.ExitCode)" }
+          if (-not $fertig) { Get-Content setup.log -Tail 40; throw "Das Setup wird nicht fertig, siehe BILD" }
+          if ($s.ExitCode) {
+            Get-Content setup.log -Tail 40
+            if (Test-Path "$ort\Lunox Files.exe") {
+              $p = Start-Process "$ort\Lunox Files.exe" -PassThru -RedirectStandardError fehler.txt
+              Start-Sleep 15
+              Get-Content fehler.txt
+            }
+            throw "Setup endet mit Code $($s.ExitCode)"
+          }
+          if ((Get-FileHash "$ort\Lunox Files.exe").Hash -ne (Get-FileHash "roh\Lunox Files.exe").Hash) { throw "Installiert ist eine andere exe" }
+          $eigene = @(Get-Process "Lunox Files" -ErrorAction SilentlyContinue)
+          if (-not $eigene) { throw "Das Programm läuft nach dem Setup nicht" }
           # Auch ein Hinweisfenster „kann nicht starten“ hält das Programm am Leben, zählt aber nicht als gestartet
           Add-Type -Namespace Lunox -Name Fenster -MemberDefinition @'
           [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr eltern, IntPtr nach, string klasse, string titel);
           [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr fenster, out uint prozess);
           '@
-          $eigene = (Get-Process "Lunox-Files").Id
           $h = [IntPtr]::Zero
           while (($h = [Lunox.Fenster]::FindWindowEx([IntPtr]::Zero, $h, "#32770", [NullString]::Value)) -ne [IntPtr]::Zero) {
             $wem = [uint32]0
             [void][Lunox.Fenster]::GetWindowThreadProcessId($h, [ref]$wem)
-            if ($wem -in $eigene) { throw "Zeigt beim Start eine Meldung statt des Programms, siehe BILD" }
+            if ($wem -in $eigene.Id) { throw "Zeigt beim Start eine Meldung statt des Programms, siehe BILD" }
           }
-          "Läuft: Fenster '$($p.MainWindowTitle)', $([int]($p.WorkingSet64 / 1MB)) MB, antwortet $($p.Responding)"
-          Stop-Process $p
+          $eigene | ForEach-Object { "Läuft: Fenster '$($_.MainWindowTitle)', $([int]($_.WorkingSet64 / 1MB)) MB, antwortet $($_.Responding)" }
+          # Helfer im Hintergrund können kurz nachkommen, deshalb mehrmals
+          foreach ($n in 1..10) {
+            $noch = @(Get-Process "Lunox Files" -ErrorAction SilentlyContinue)
+            if (-not $noch) { break }
+            $noch | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 1
+          }
+          $weg = @(Get-ChildItem "$ort\Entfernen" -Recurse -Filter "unins*.exe")
+          if ($weg.Count -ne 1) { throw "Kein Programm zum Entfernen gefunden" }
+          $u = Start-Process $weg[0].FullName "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -PassThru
+          $null = $u.Handle
+          if (-not $u.WaitForExit(60000)) { throw "Entfernen wird nicht fertig" }
+          Start-Sleep 5
+          if (Test-Path "$ort\Lunox Files.exe") { throw "Nach dem Entfernen ist die exe noch da" }
+          "Entfernt."
       - name: Microsoft Defender
         run: |
           $mp = "$env:ProgramFiles/Windows Defender/MpCmdRun.exe"
           & $mp -SignatureUpdate
-          & $mp -Scan -ScanType 3 -File "$pwd\aus\Lunox-Files.exe" -DisableRemediation
-          if ($LASTEXITCODE) { throw "Defender meldet etwas oder konnte nicht prüfen, Code $LASTEXITCODE" }
+          foreach ($d in "$pwd\aus\Lunox-Files-Setup.exe", "$pwd\roh\Lunox Files.exe") {
+            & $mp -Scan -ScanType 3 -File $d -DisableRemediation
+            if ($LASTEXITCODE) { throw "Defender meldet etwas oder konnte nicht prüfen, Code $LASTEXITCODE" }
+          }
       # Herkunftsnachweis gibt GitHub kostenlos nur für öffentliche Repos
       - uses: actions/attest@v4
         if: ${{ !github.event.repository.private }}
         with:
           subject-path: aus/*.exe
       - name: Entwurf anlegen
+        env:
+          TITEL: ${{ inputs.titel }}
         run: |
-          $v = "v" + (Get-Date -Format "yyyy.MM.dd.HHmm")
-          gh release create $v (Get-ChildItem aus/*).FullName --draft --title $v --notes-file .github/release.md --target $env:GITHUB_SHA
+          (Get-Content .github/release.md -Raw).Replace("MARKE", $env:MARKE) | Set-Content notiz.md
+          gh release create $env:MARKE (Get-ChildItem aus/*).FullName --draft --title $env:TITEL --notes-file notiz.md --target $env:GITHUB_SHA
           if ($LASTEXITCODE) { exit 1 }

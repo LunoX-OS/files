@@ -310,7 +310,8 @@ pub fn list_ui(ui: &mut Ui, v: &mut VirtualView, icons: &mut Icons, focused_pane
                     let frac = 1.0 - free as f32 / total.max(1) as f32;
                     let bar = Rect::from_min_size(pos2(c2.left() + 10.0, rect.center().y - 3.0), vec2((c2.width() * 0.35).min(90.0), 6.0));
                     p.rect_filled(bar, CornerRadius::same(3), vis.widgets.inactive.bg_fill);
-                    let col = if frac > 0.9 { crate::theme::danger() } else { accent() };
+                    // „Polarlicht“: Messwerte in Mint, Rot erst als Warnung
+                    let col = if frac > 0.9 { crate::theme::danger() } else if crate::theme::polar() { crate::theme::messfarbe() } else { accent() };
                     p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac.clamp(0.0, 1.0), 6.0)), CornerRadius::same(3), col);
                     p.with_clip_rect(c2).text(
                         pos2(bar.right() + 8.0, rect.center().y),

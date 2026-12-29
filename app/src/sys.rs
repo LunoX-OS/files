@@ -184,3 +184,8 @@ pub fn fmt_filetime(ft: u64) -> String {
     }
     format!("{:02}.{:02}.{} {:02}:{:02}", local.wDay, local.wMonth, local.wYear, local.wHour, local.wMinute)
 }
+
+/// Monat 1 bis 12 nach der Uhr des Rechners.
+pub fn monat() -> u32 {
+    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wMonth as u32
+}

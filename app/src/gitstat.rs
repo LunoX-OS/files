@@ -160,7 +160,7 @@ impl Git {
 }
 
 fn run_git(root: &Path) -> Option<RepoStatus> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = std::process::Command::new(flink_shell::open::aus_pfad("git.exe", root)?);
     cmd.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"]).arg(root).args(["status", "--porcelain=v1", "-z", "-b", "-unormal"]);
     #[cfg(windows)]
     {

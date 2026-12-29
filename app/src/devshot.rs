@@ -8,6 +8,17 @@ use std::time::Instant;
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
+/// Für ein Prüfbild: neben allen Bildschirmen, ohne Fokus und ohne Eintrag in der Taskleiste.
+pub fn an() -> bool {
+    std::env::var_os("FLINK_SHOT").is_some()
+}
+pub fn verstecken(vp: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    if !an() {
+        return vp;
+    }
+    vp.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false)
+}
+
 pub fn frame(ctx: &egui::Context) {
     let Some(path) = std::env::var_os("FLINK_SHOT") else { return };
     let start = *START.get_or_init(Instant::now);

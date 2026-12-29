@@ -50,6 +50,8 @@ type Paar = [ColorImage; 2];
 #[derive(Default)]
 struct Stand {
     werte: Option<Werte>,
+    /// Was in „Polarlicht“ fällt und ob es sich bewegt.
+    zeit: Option<(crate::jahreszeit::Art, bool)>,
     grad: f32,
     fertig: Option<(Marke, [TextureHandle; 2], f64)>,
     kommt: Option<(Marke, Receiver<Option<Paar>>)>,
@@ -60,6 +62,20 @@ thread_local!(static STAND: RefCell<Stand> = RefCell::default());
 pub fn setzen(w: Werte, grad: f32) {
     STAND.with_borrow_mut(|s| (s.werte, s.grad) = (Some(w), grad));
 }
+/// Kennung des Grundes im Look „Polarlicht“: gerechnet, kein Bild.
+pub const POLAR: &str = "polar";
+/// Jahreszeit über dem Grund; `bewegt` false: sie steht.
+pub fn jahreszeit(z: Option<(crate::jahreszeit::Art, bool)>) {
+    STAND.with_borrow_mut(|s| s.zeit = z);
+}
+fn faellt() -> Option<(crate::jahreszeit::Art, bool)> {
+    STAND.with_borrow(|s| s.zeit)
+}
+/// Die Uhr des Fallenden: steht, wenn nichts fliessen soll.
+fn uhr(ctx: &egui::Context, bewegt: bool) -> f32 {
+    if bewegt { (ctx.input(|i| i.time) % 36_000.0) as f32 + 40.0 } else { 40.0 }
+}
+
 /// Tafeln statt flacher Flächen: nur im Look „Lunox".
 pub fn an() -> bool {
     theme::look() == theme::LUNOX
@@ -115,6 +131,13 @@ pub fn malen(ctx: &egui::Context, sichtbar: bool) {
     let ton = if hell { Color32::from_rgb(0xf4, 0xef, 0xec) } else { Color32::from_rgb(8, 7, 9) };
     verlauf(&p, r.with_max_y(r.top() + crate::titlebar::BAR_H), fade(ton, 0.55), Color32::TRANSPARENT);
     verlauf(&p, r.with_min_y(r.bottom() - FUSS), Color32::TRANSPARENT, fade(ton, 0.65));
+    if let Some((art, bewegt)) = faellt() {
+        crate::jahreszeit::fallen(&p, r, art, uhr(ctx, bewegt), 1.0);
+        // Nur im vorderen Fenster: Im Hintergrund soll es nichts kosten
+        if bewegt && ctx.input(|i| i.focused) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    }
 }
 fn verlauf(p: &Painter, r: Rect, oben: Color32, unten: Color32) {
     let mut m = Mesh::default();
@@ -181,6 +204,7 @@ pub fn tafel(p: &Painter, r: Rect, aktiv: bool) {
     let (w, hell) = (werte(), !theme::is_dark());
     // Der Schatten reicht über die eigene Spalte hinaus
     let p = &p.with_clip_rect(ctx.content_rect());
+    let polar = w.bild == POLAR;
     let radius = (16.0 * w.ecken / 50.0).min(r.width() / 2.0).min(r.height() / 2.0);
     let dunkel = (0.62 * w.schatten / 50.0).min(1.0) * if hell { 0.26 } else { 0.7 };
     let ton = if hell { Color32::from_rgb(51, 26, 15) } else { Color32::BLACK };
@@ -189,7 +213,7 @@ pub fn tafel(p: &Painter, r: Rect, aktiv: bool) {
     if let Some((bild, t)) = textur(1, ctx.input(|i| i.time), theme::dauer(ctx, 0.25) as f64) {
         let fenster = ctx.content_rect();
         let fein = 0.5 / ctx.pixels_per_point();
-        let (farbe, a) = toenung(w.toenung, hell);
+        let (farbe, a) = if polar && !hell { (Color32::from_rgb(0x2a, 0x66, 0x74), 0.52) } else { toenung(w.toenung, hell) };
         let breit = RAND.min(r.width() / 2.0).min(r.height() / 2.0);
         // Von außen nach innen; der erste Ring läuft aus und glättet die Kante
         let stufen = [-fein, fein, 1.5, 3.5, 6.0, 9.0, SCHRIFT_AB, 16.0, 20.0, breit];
@@ -227,6 +251,10 @@ pub fn tafel(p: &Painter, r: Rect, aktiv: bool) {
         p.add(Shape::mesh(glas));
         p.add(Shape::mesh(ton_netz));
     }
+    // Hinter Kacheln scheint das Fallende nur schwach, vor der Schrift liegt nichts
+    if let Some((art, bewegt)) = faellt() {
+        crate::jahreszeit::fallen(&p.with_clip_rect(r.shrink(radius / 2.0)), ctx.content_rect(), art, uhr(ctx, bewegt), 0.22);
+    }
     // Kante: Licht von oben links, Gegenlicht unten rechts
     let rahmen: Vec<Pos2> = ring(r, radius, 0.6).into_iter().map(|q| q.0).collect();
     let akzent = theme::accent();
@@ -236,6 +264,13 @@ pub fn tafel(p: &Painter, r: Rect, aktiv: bool) {
         }
         let (h, d) = (r.size() / 2.0, q - r.center());
         let g = ((d.x * 0.5 + d.y * 0.866) / (h.x * 0.5 + h.y * 0.866) * 0.5 + 0.5).clamp(0.0, 1.0);
+        // „Polarlicht“: Mint in den beiden Ecken, sonst Weiß
+        if polar && !hell {
+            let t = ((d.x / h.x + d.y / h.y) * 0.25 + 0.5).clamp(0.0, 1.0);
+            let mint = ((0.09 - t).max(0.0) / 0.09).max((0.26 - (t - 0.75).abs() * 2.0).max(0.0) * 2.0).min(1.0);
+            let weiss = Color32::WHITE.gamma_multiply(if t < 0.3 { 0.34 - 0.8 * t } else if t > 0.88 { 0.6 } else { 0.08 });
+            return weiss.lerp_to_gamma(Color32::from_rgb(126, 233, 201), mint);
+        }
         let k = if g < 0.22 { 0.50 - 0.35 * g / 0.22 } else if g < 0.6 { 0.15 - 0.075 * (g - 0.22) / 0.38 } else { 0.075 + 0.225 * (g - 0.6) / 0.4 };
         Color32::WHITE.gamma_multiply(if hell { (k * 1.7).min(1.0) } else { k })
     };
@@ -243,12 +278,19 @@ pub fn tafel(p: &Painter, r: Rect, aktiv: bool) {
         p.rect_stroke(r, radius, Stroke::new(1.0, fade(Color32::from_rgb(26, 13, 8), 0.16)), egui::StrokeKind::Outside);
     }
     p.add(egui::epaint::PathShape::closed_line(rahmen, egui::epaint::PathStroke::new_uv(1.2, linie)));
+    if matches!(faellt(), Some((crate::jahreszeit::Art::Winter, _))) {
+        crate::jahreszeit::schnee(p, r, radius);
+    }
 }
 
 // ---------- Umfärben ----------
 
 fn rechnen((id, staerke, unschaerfe, grad, hell): Marke) -> Option<Paar> {
-    let roh = image::load_from_memory_with_format(BILDER.iter().find(|b| b.0 == id)?.1, image::ImageFormat::Jpeg).ok()?.into_rgb8();
+    let roh = if id == POLAR {
+        polarlicht(hell)
+    } else {
+        image::load_from_memory_with_format(BILDER.iter().find(|b| b.0 == id)?.1, image::ImageFormat::Jpeg).ok()?.into_rgb8()
+    };
     let (b, h) = (roh.width() as usize, roh.height() as usize);
     let anzeige: [f32; 256] = std::array::from_fn(|i| (i as f32 / 255.0).powi(2));
     let linear = anzeige.map(|v| v.powf(2.2));
@@ -259,6 +301,11 @@ fn rechnen((id, staerke, unschaerfe, grad, hell): Marke) -> Option<Paar> {
         let tief = y as f32 / h as f32;
         for p in zeile.chunks_exact(3) {
             let mut c = [0, 1, 2].map(|i| anzeige[p[i] as usize]);
+            if id == POLAR {
+                // schon fertig gerechnet: Das Rot des Farbtons kommt darin nicht vor
+                px.push(p_roh(p));
+                continue;
+            }
             if staerke != 100 {
                 let l = (0.2126 * linear[p[0] as usize] + 0.7152 * linear[p[1] as usize] + 0.0722 * linear[p[2] as usize]) / 0.0784;
                 let l = l.min(0.98) / (1.0 - l.min(0.98));
@@ -287,6 +334,23 @@ fn rechnen((id, staerke, unschaerfe, grad, hell): Marke) -> Option<Paar> {
     let blass = theme::lunox_faint(hell);
     weich.iter_mut().for_each(|c| *c = lesbar(*c, blass, hell));
     Some([als_bild(&px, b, h), als_bild(&weich, hb, hh)])
+}
+fn p_roh(p: &[u8]) -> [f32; 3] {
+    [0, 1, 2].map(|i| p[i] as f32 / 255.0)
+}
+/// Grund von „Polarlicht“ (`fs_polar` in grund.wgsl von Lunox Deck): Petrol, Licht oben rechts und unten links.
+fn polarlicht(hell: bool) -> image::RgbImage {
+    let farbe = |x: u32| [(x >> 16) as u8 as f32, (x >> 8) as u8 as f32, x as u8 as f32];
+    let [grund, unten, oben] = if hell { [0xcee4eb, 0xb9d9e3, 0xf4fcfe] } else { [0x031b21, 0x00313c, 0x003f4d] }.map(farbe);
+    image::RgbImage::from_fn(640, 360, |x, y| {
+        let (x, y) = (x as f32 * 2.5, y as f32 * 2.5);
+        let fleck = |mx: f32, my: f32, hx: f32, hy: f32| (1.0 - ((x - mx) / hx).hypot((y - my) / hy)).clamp(0.0, 1.0);
+        let (l, r) = (fleck(260.0, 1010.0, 1000.0, 680.0), fleck(1330.0, -120.0, 1200.0, 700.0));
+        image::Rgb(std::array::from_fn(|i| {
+            let a = grund[i] + (unten[i] - grund[i]) * l;
+            (a + (oben[i] - a) * r).round() as u8
+        }))
+    })
 }
 /// Farbe, die bei klarstem Glas hinter der Schrift ankommt.
 fn dahinter(c: [f32; 3], hell: bool) -> Color32 {
@@ -359,7 +423,7 @@ mod tests {
     #[test]
     fn schrift_bleibt_auf_jedem_motiv_lesbar() {
         std::thread::scope(|s| {
-            for (id, _) in BILDER {
+            for id in BILDER.iter().map(|b| &b.0).chain([&POLAR]) {
                 s.spawn(move || {
                     for (hell, grad) in [false, true].into_iter().flat_map(|h| [0, 60, 120, 180, 240, 300].map(|g| (h, g))) {
                         let [_, weich] = rechnen((id, 100, 0, grad, hell)).unwrap();
@@ -373,6 +437,23 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn schrift_bleibt_auf_polarlicht_lesbar() {
+        theme::set_look(theme::LUNOX);
+        theme::set_polar(true);
+        let [_, weich] = rechnen((POLAR, 100, 50, 0, false)).unwrap();
+        let pl = pal();
+        let rot = theme::readable(Color32::from_rgb(255, 58, 66), pl.field);
+        let k = weich.pixels.iter().step_by(7).map(|p| {
+            let [r, g, b] = [p.r(), p.g(), p.b()].map(|x| (x as f32 * mitte(false)) as u8);
+            let grund = Color32::from_rgb(r, g, b).lerp_to_gamma(Color32::from_rgb(0x2a, 0x66, 0x74), 0.52);
+            theme::contrast(pl.faint, grund).min(theme::contrast(rot, grund))
+        });
+        let k = k.fold(f32::MAX, f32::min);
+        theme::set_polar(false);
+        assert!(k >= 4.5, "{k:.2}");
     }
 
     #[test]

@@ -139,17 +139,34 @@ pub fn can_run_as_admin(ext: &str) -> bool {
     matches!(ext.to_ascii_lowercase().as_str(), "exe" | "bat" | "cmd" | "msi" | "com" | "ps1" | "lnk")
 }
 
+/// Datei aus dem Windows-Ordner mit vollem Pfad: Ohne Pfad sucht Windows zuerst neben der eigenen exe.
+pub fn windows_datei(rel: &str) -> PathBuf {
+    std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join(rel)
+}
+
+/// Programm aus PATH, aber weder aus dem Ordner der eigenen exe noch aus `offen`.
+pub fn aus_pfad(name: &str, offen: &Path) -> Option<PathBuf> {
+    let selbst = std::env::current_exe().ok()?;
+    suche(name, &std::env::var_os("PATH")?, &[selbst.parent()?, offen])
+}
+
+fn suche(name: &str, pfade: &std::ffi::OsStr, verboten: &[&Path]) -> Option<PathBuf> {
+    let gleich = |a: &Path, b: &Path| a.components().collect::<PathBuf>().to_string_lossy().to_lowercase() == b.components().collect::<PathBuf>().to_string_lossy().to_lowercase();
+    std::env::split_paths(pfade).filter(|d| d.is_absolute() && !verboten.iter().any(|v| gleich(d, v))).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
 /// Öffnet ein Terminal im Ordner: Windows Terminal, sonst PowerShell.
 pub fn open_terminal(dir: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
     // Windows Terminal trennt Befehle mit ';' – im Pfad maskieren
     let d = dir.to_string_lossy().replace(';', "\\;");
-    let wt = std::process::Command::new("wt.exe").arg("-d").arg(&d).spawn();
-    if wt.is_ok() {
+    // der Store-Verweis im eigenen Benutzerordner, nie eine wt.exe aus PATH oder dem offenen Ordner
+    let wt = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join(r"Microsoft\WindowsApps\wt.exe"));
+    if wt.is_some_and(|wt| std::process::Command::new(wt).arg("-d").arg(&d).spawn().is_ok()) {
         return Ok(());
     }
-    std::process::Command::new("powershell.exe")
+    std::process::Command::new(windows_datei(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
         .arg("-NoExit")
         .current_dir(dir)
         .creation_flags(CREATE_NEW_CONSOLE)
@@ -165,6 +182,21 @@ pub fn paths_as_text(paths: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pfadsuche_laesst_ordner_aus() {
+        let t = std::env::temp_dir().join(format!("lunox-pfad-{}", std::process::id()));
+        let (boese, gut) = (t.join("boese"), t.join("gut"));
+        for o in [&boese, &gut] {
+            std::fs::create_dir_all(o).unwrap();
+            std::fs::write(o.join("x.exe"), b"").unwrap();
+        }
+        let pfade = std::env::join_paths([Path::new("."), &boese, &gut]).unwrap();
+        let auch = PathBuf::from(boese.to_string_lossy().to_uppercase() + "\\");
+        assert_eq!(suche("x.exe", &pfade, &[&auch]), Some(gut.join("x.exe")));
+        assert_eq!(suche("x.exe", &pfade, &[&boese, &gut]), None);
+        let _ = std::fs::remove_dir_all(&t);
+    }
 
     #[test]
     fn env_expansion() {

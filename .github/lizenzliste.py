@@ -20,7 +20,10 @@ as published by the Free Software Foundation, version 3.
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty
 of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
-You should have received a copy of the GNU General Public License along with this program. If not, see <https://www.gnu.org/licenses/>."""
+You should have received a copy of the GNU General Public License along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+Additional terms under section 7 of the GNU General Public License: No rights are granted to use the name Lunox or the logos.
+Modified versions must use their own name and logo, must be marked as modified, and must name Lutrix09 as the author of the original."""
 OHNE = ("tests", "test", "benches", "examples", "sqlcipher", "target")
 
 

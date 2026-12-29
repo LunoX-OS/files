@@ -116,6 +116,14 @@ fn decode(s: &str) -> Option<Option<Cmd>> {
     }
 }
 
+/// Fester Name, an dem das Setup merkt, dass Files läuft. Jeder Prozess mit Fenster hält ihn bis zum Ende.
+pub fn setup_sperre(kennung: &str) {
+    let name = wide(&format!("Local\\{kennung}"));
+    unsafe {
+        let _ = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
+    }
+}
+
 /// Sperre für "nur eine Instanz". `false`: es läuft (oder startet gerade) schon eine.
 pub fn claim() -> bool {
     let name = wide(&format!("Local\\{}-{}", flink_core::name::ID, instance_tag()));

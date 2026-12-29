@@ -657,7 +657,8 @@ fn side_item(ui: &mut Ui, label: &str, is_current: bool, subtitle: Option<(&str,
         let bar = Rect::from_min_size(pos2(rect.left() + 34.0, rect.top() + 28.0), vec2(rect.width() - 44.0, 4.0));
         p.rect_filled(bar, CornerRadius::same(2), if theme::is_dark() { Color32::from_white_alpha(16) } else { Color32::from_black_alpha(18) });
         let full = frac > 0.9;
-        let col = if full { theme::danger() } else { accent() };
+        // „Polarlicht“: Messwerte in Mint, Rot erst als Warnung
+        let col = if full { theme::danger() } else if theme::polar() { crate::theme::messfarbe() } else { accent() };
         let fill = Rect::from_min_size(bar.min, vec2(bar.width() * frac.clamp(0.0, 1.0), 4.0));
         p.rect_filled(fill, CornerRadius::same(2), col);
         // hellerer Kopf am Ende des Balkens
@@ -769,7 +770,7 @@ pub fn sidebar(ui: &mut Ui, pins: &[String], places: &[(&'static str, PathBuf)],
     });
     // Geht die Liste unten weiter, läuft sie weich aus, statt mitten in der Schrift abzubrechen
     if aus.inner > aus.inner_rect.bottom() + 1.0 {
-        let ton = if ui.visuals().dark_mode { Color32::from_rgb(0x17, 0x16, 0x19) } else { Color32::from_rgb(0xf4, 0xf0, 0xee) };
+        let ton = if theme::polar() && ui.visuals().dark_mode { pal().side } else if ui.visuals().dark_mode { Color32::from_rgb(0x17, 0x16, 0x19) } else { Color32::from_rgb(0xf4, 0xf0, 0xee) };
         let r = aus.inner_rect.with_min_y(aus.inner_rect.bottom() - 28.0);
         let mut m = egui::Mesh::default();
         for (q, farbe) in [(r.left_top(), Color32::TRANSPARENT), (r.right_top(), Color32::TRANSPARENT), (r.right_bottom(), ton), (r.left_bottom(), ton)] {

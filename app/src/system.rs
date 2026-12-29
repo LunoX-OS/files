@@ -244,9 +244,23 @@ pub fn set(t: &Target, sw: Switch, on: bool, exe: &Path) -> Result<(), String> {
 // ---------------------------------------------------------------------------------------------
 // Installation
 
-/// Alle Lunox-Programme liegen zusammen in `C:\Lunox OS`. Der Ordner gehört also nicht diesem Programm allein.
+/// Alle Lunox-Programme liegen zusammen in einem Ordner: `C:\Lunox OS`, mit dem Setup `%LOCALAPPDATA%\Programs\Lunox OS`.
+/// Der Ordner gehört also nicht diesem Programm allein.
 pub fn install_dir() -> Option<PathBuf> {
-    Some(PathBuf::from(format!("{}\\Lunox OS", std::env::var("SystemDrive").ok()?)))
+    let alt = PathBuf::from(format!("{}\\Lunox OS", std::env::var("SystemDrive").ok()?));
+    let Some(neu) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join(r"Programs\Lunox OS")) else { return Some(alt) };
+    Some(welcher_ordner(std::env::current_exe().ok().as_deref(), alt, neu))
+}
+
+/// Der Ordner, aus dem diese exe läuft. Sonst der, in dem Files liegt, im Zweifel der bisherige.
+fn welcher_ordner(ich: Option<&Path>, alt: PathBuf, neu: PathBuf) -> PathBuf {
+    let von = ich.and_then(Path::parent);
+    let da = |o: &Path| o.join(flink_core::name::EXE).exists();
+    if von.is_some_and(|d| same_path(d, &neu)) || (!von.is_some_and(|d| same_path(d, &alt)) && !da(&alt) && da(&neu)) {
+        neu
+    } else {
+        alt
+    }
 }
 
 pub fn installed_exe() -> Option<PathBuf> {
@@ -303,6 +317,10 @@ pub fn integrate(on: bool, only_hotkey: bool) -> Result<(), String> {
         installed_exe().ok_or("LOCALAPPDATA fehlt")?
     };
     if on && !target.is_test() && !running_installed() { return Err(concat!(flink_core::app_name!(), " ist nicht installiert.").into()); }
+    // Zurücksetzen mit offenen Zusatzfenstern ließe das Entfernen halb fertig: dann lieber gar nichts ändern
+    if !on && !only_hotkey && crate::tray::secondary_running() {
+        return Err(concat!("Bitte zuerst alle zusätzlichen ", flink_core::app_name!(), "-Fenster schließen.").into());
+    }
     if !crate::tray::quit_running(8000) { return Err(concat!(flink_core::app_name!(), " ist noch beschäftigt.").into()); }
     if !on && !only_hotkey {
         // Auch bei einer defekten Einstellungsdatei die anderen Schalter zurücknehmen.
@@ -434,13 +452,30 @@ pub fn uninstall() -> Result<(), String> {
         // die laufende exe kann sich nicht selbst löschen: kurz warten, dann nur die eigene Datei entfernen
         // raw_arg: cmd.exe versteht Rusts \"-Maskierung nicht
         let cmd = format!("/c ping -n 3 127.0.0.1 >nul & del /q \"{}\"", exe.display());
-        let _ = Command::new("cmd.exe").raw_arg(cmd).creation_flags(CREATE_NO_WINDOW).spawn();
+        // auch „ping“ darin sucht cmd zuerst im Arbeitsordner, darum System32
+        use flink_shell::open::windows_datei;
+        let _ = Command::new(windows_datei(r"System32\cmd.exe")).raw_arg(cmd).current_dir(windows_datei("System32")).creation_flags(CREATE_NO_WINDOW).spawn();
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installationsordner() {
+        use std::path::{Path, PathBuf};
+        let t = std::env::temp_dir().join(format!("lunox-ordner-{}", std::process::id()));
+        let (alt, neu): (PathBuf, PathBuf) = (t.join("alt"), t.join("neu"));
+        let wahl = |ich: Option<&Path>| super::welcher_ordner(ich, alt.clone(), neu.clone());
+        assert_eq!(wahl(None), alt);
+        assert_eq!(wahl(Some(&neu.join("x.exe"))), neu);
+        std::fs::create_dir_all(&neu).unwrap();
+        std::fs::write(neu.join(flink_core::name::EXE), b"").unwrap();
+        assert_eq!(wahl(None), neu);
+        assert_eq!(wahl(Some(&alt.join("x.exe"))), alt);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
     use super::*;
 
     fn target(name: &str) -> Target {

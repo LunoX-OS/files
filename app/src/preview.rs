@@ -1,7 +1,7 @@
 //! Vorschaufenster rechts (Alt+P): Text/Code mit Farben, Bilder/PDF/Office/Video als Windows-Miniatur,
 //! sonst großes Symbol plus Infos. Geladen wird im Hintergrund; nur die zuletzt gewählte Datei zählt.
 
-use crate::view::{fmt_bytes_long, type_name, accent};
+use crate::view::{fmt_bytes_long, type_name};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{vec2, Color32, FontId, TextureHandle, TextureOptions, Ui};
 use std::path::{Path, PathBuf};
@@ -204,10 +204,16 @@ impl Preview {
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink2(vec2(6.0, 8.0))));
                 let ui = &mut ui;
                 let font = FontId::monospace(12.5);
-                let rh = ui.fonts_mut(|f| f.row_height(&font)) + 1.0;
-                egui::ScrollArea::both().auto_shrink([false, false]).id_salt("vorschau_text").show_rows(ui, rh, lines.len(), |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
+                let rh = ui.fonts_mut(|f| f.row_height(&font));
+                // vor show_rows setzen: Es rechnet den Abstand selbst dazu
+                ui.spacing_mut().item_spacing.y = 1.0;
+                egui::ScrollArea::both().auto_shrink([false, false]).id_salt("vorschau_text").show_rows(ui, rh, lines.len() + usize::from(*cut), |ui, range| {
                     for i in range {
+                        // der Hinweis ist eine eigene Zeile, sonst liegt er auf dem Rollbalken
+                        if i == lines.len() {
+                            ui.label(egui::RichText::new("… (gekürzt)").font(font.clone()).color(crate::theme::accent_text()));
+                            continue;
+                        }
                         let mut job = LayoutJob::default();
                         job.wrap.max_width = f32::INFINITY;
                         job.append(&format!("{:>4}  ", i + 1), 0.0, TextFormat { font_id: font.clone(), color: pl.faint, ..Default::default() });
@@ -215,9 +221,6 @@ impl Preview {
                             job.append(t, 0.0, TextFormat { font_id: font.clone(), color: color(*k, dark), ..Default::default() });
                         }
                         ui.add(egui::Label::new(job).extend());
-                    }
-                    if *cut {
-                        ui.label(egui::RichText::new("… (gekürzt)").color(accent()));
                     }
                 });
             }
@@ -275,11 +278,11 @@ fn read_text(path: &Path) -> Option<(String, bool)> {
     if buf.contains(&0) {
         return None; // Binärdatei
     }
-    let cut = n == MAX_TEXT;
     let mut s = String::from_utf8_lossy(&buf).into_owned();
     if let Some(stripped) = s.strip_prefix('\u{feff}') {
         s = stripped.to_string();
     }
+    let cut = n == MAX_TEXT || s.lines().nth(MAX_LINES).is_some();
     Some((s, cut))
 }
 

@@ -1,0 +1,21 @@
+name: "An idea / Eine Idee"
+description: "Something is missing or could be better. / Etwas fehlt oder geht besser."
+title: "Idea: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or German, both are fine. Everything you write here is public. I can't promise to build every idea.
+
+        Deutsch oder Englisch, beides geht. Alles, was du hier schreibst, ist öffentlich. Ich kann nicht versprechen, jede Idee zu bauen.
+  - type: textarea
+    id: idea
+    attributes:
+      label: "What would you like Lunox Files to do? / Was soll Lunox Files können?"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: "When would you use it? / Wann würdest du es brauchen?"

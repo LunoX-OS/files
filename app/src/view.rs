@@ -418,7 +418,7 @@ fn folder_tip(ui: &mut Ui, name: &str, info: Option<crate::dirsize::Info>, modif
     match info {
         Some(i) => {
             let big = if i.done { fmt_bytes_long(i.bytes) } else { format!("{} …", fmt_bytes_long(i.bytes)) };
-            ui.label(egui::RichText::new(big).font(crate::theme::semibold(19.0)).color(if i.done { accent() } else { pal.weak }));
+            ui.label(egui::RichText::new(big).font(crate::theme::semibold(19.0)).color(if i.done { crate::theme::accent_text() } else { pal.weak }));
             ui.label(egui::RichText::new(format!("{} Dateien  ·  {} Ordner", fmt_count(i.files), fmt_count(i.dirs))).size(12.0).color(pal.weak));
             if !i.done {
                 ui.label(egui::RichText::new("wird noch gezählt").size(11.5).color(pal.faint));

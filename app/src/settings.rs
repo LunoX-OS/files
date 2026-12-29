@@ -87,9 +87,29 @@ pub struct Settings {
     /// Git-Projekte, in denen `git status` laufen darf.
     #[serde(default)]
     pub git_ja: Vec<String>,
+    /// Stil „Polarlicht“ im Look „Lunox“, solange kein gemeinsamer Look gilt.
+    #[serde(default = "ja")]
+    pub polar: bool,
+    /// Was darin fällt: "auto", "winter", "fruehling", "sommer", "herbst" oder "aus".
+    #[serde(default)]
+    pub jahreszeit: String,
+    /// Fällt es wirklich? Von Haus aus steht es: Dann zeichnet Files in Ruhe nichts neu.
+    #[serde(default)]
+    pub bewegt: bool,
+    /// Einmal erledigt: Auch wer dem gemeinsamen Look folgt, hat „Polarlicht“ bekommen.
+    #[serde(default)]
+    pub polar_gesetzt: bool,
+    /// Hinweis „Neue Version da“: an, wann zuletzt gefragt (Unix-Sekunden), letzte Marke.
+    pub neu_fragen: bool,
+    pub neu_gefragt: u64,
+    pub neu_marke: String,
     /// Die Datei war da, aber nicht lesbar: dann nie darüberschreiben.
     #[serde(skip)]
     pub nicht_speichern: bool,
+}
+
+fn ja() -> bool {
+    true
 }
 
 fn default_ui_scale() -> f32 {
@@ -127,6 +147,13 @@ impl Default for Settings {
             ui_scale: default_ui_scale(),
             einfuehrung: true,
             git_ja: Vec::new(),
+            polar: true,
+            jahreszeit: "auto".into(),
+            bewegt: false,
+            polar_gesetzt: false,
+            neu_fragen: true,
+            neu_gefragt: 0,
+            neu_marke: String::new(),
             nicht_speichern: false,
         }
     }

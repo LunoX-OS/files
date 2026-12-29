@@ -1,0 +1,28 @@
+name: "Your opinion / Deine Meinung"
+description: "How do you like Lunox Files? One sentence is enough. / Wie findest du Lunox Files? Ein Satz reicht."
+title: "Review: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Be honest, bad news helps too. English or German, both are fine. Everything you write here is public.
+
+        Sei ehrlich, auch Kritik hilft. Deutsch oder Englisch, beides geht. Alles, was du hier schreibst, ist öffentlich.
+  - type: textarea
+    id: opinion
+    attributes:
+      label: "How do you like it? / Wie findest du es?"
+    validations:
+      required: true
+  - type: textarea
+    id: better
+    attributes:
+      label: "What should get better first? / Was soll als Erstes besser werden?"
+  - type: dropdown
+    id: keep
+    attributes:
+      label: "Will you keep using it? / Benutzt du es weiter?"
+      options:
+        - "Yes / Ja"
+        - "Maybe / Vielleicht"
+        - "No / Nein"
