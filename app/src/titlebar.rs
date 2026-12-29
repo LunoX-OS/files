@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -85,6 +85,33 @@ pub fn install(hwnd: HWND) {
                 );
             }
         }
+    }
+}
+
+/// Passt das Fenster nicht auf den freien Platz des Bildschirms (ohne Taskleiste), wird es kleiner.
+/// Gibt dann die neue Innengröße in Bildpunkten zurück.
+pub fn einpassen(hwnd: HWND) -> Option<[f32; 2]> {
+    unsafe {
+        if IsZoomed(hwnd).as_bool() {
+            return None;
+        }
+        let mut wr = RECT::default();
+        GetWindowRect(hwnd, &mut wr).ok()?;
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return None;
+        }
+        let frei = mi.rcWork;
+        let (b, h) = (wr.right - wr.left, wr.bottom - wr.top);
+        let (nb, nh) = (b.min(frei.right - frei.left), h.min(frei.bottom - frei.top));
+        if (nb, nh) == (b, h) {
+            return None;
+        }
+        let (x, y) = (wr.left.clamp(frei.left, frei.right - nb), wr.top.clamp(frei.top, frei.bottom - nh));
+        SetWindowPos(hwnd, None, x, y, nb, nh, SWP_NOZORDER | SWP_NOACTIVATE).ok()?;
+        let mut innen = RECT::default();
+        GetClientRect(hwnd, &mut innen).ok()?;
+        Some([innen.right as f32, innen.bottom as f32])
     }
 }
 

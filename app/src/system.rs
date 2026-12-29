@@ -130,11 +130,21 @@ fn command_value(exe: &Path, with_arg: bool) -> String {
     }
 }
 
-fn points_to_flink(spot_key: &str) -> bool {
-    reg::get_sz(&format!("{spot_key}\\command"), "").is_some_and(|s| {
-        let exe = s.trim().trim_start_matches('"').split('"').next().unwrap_or("");
-        Path::new(exe).file_name().is_some_and(|name| name.eq_ignore_ascii_case(flink_core::name::EXE))
-    })
+/// Ein Eintrag gehoert uns, wenn er auf diese exe zeigt, oder auf ein Files, das es nicht mehr gibt (verschoben, geloescht).
+/// Ein zweites, vorhandenes Files an anderem Ort bleibt unberuehrt.
+fn unser(pfad: &Path, eigene: &Path) -> bool {
+    pfad.file_name().is_some_and(|name| name.eq_ignore_ascii_case(flink_core::name::EXE))
+        && (pfad.as_os_str().eq_ignore_ascii_case(eigene) || !pfad.exists())
+}
+
+/// Die exe, die ein Eintrag startet.
+fn ziel(spot_key: &str) -> Option<PathBuf> {
+    let s = reg::get_sz(&format!("{spot_key}\\command"), "")?;
+    Some(PathBuf::from(s.trim().trim_start_matches('"').split('"').next().unwrap_or("")))
+}
+
+fn points_to_flink(spot_key: &str, eigene: &Path) -> bool {
+    ziel(spot_key).is_some_and(|exe| unser(&exe, eigene))
 }
 
 /// Ist der Schalter an (alle Einträge zeigen auf diese exe)?
@@ -205,9 +215,14 @@ pub fn set(t: &Target, sw: Switch, on: bool, exe: &Path) -> Result<(), String> {
             reg::set_sz(&cmd, "DelegateExecute", "")?;
         }
     } else if let Some(b) = previous {
+        // Gehört ein Eintrag einem zweiten Files, braucht dieses die Sicherung noch
+        let mut zweites = false;
         for s in &b.spots {
             // Ein anderer Dateimanager kann inzwischen zum Standard geworden sein.
-            if reg::exists(&s.key) && !points_to_flink(&s.key) { continue; }
+            if reg::exists(&s.key) && !points_to_flink(&s.key, exe) {
+                zweites |= ziel(&s.key).is_some_and(|z| z.file_name().is_some_and(|n| n.eq_ignore_ascii_case(flink_core::name::EXE)));
+                continue;
+            }
             reg::delete_tree(&s.key);
             if reg::exists(&s.key) { return Err("Windows-Zuordnung lässt sich nicht entfernen.".into()); }
             if s.existed {
@@ -220,17 +235,19 @@ pub fn set(t: &Target, sw: Switch, on: bool, exe: &Path) -> Result<(), String> {
                 }
             }
         }
-        for s in &b.spots {
-            if s.existed { let _ = std::fs::remove_file(dir.join(format!("{}.reg", s.name))); }
+        if !zweites {
+            for s in &b.spots {
+                if s.existed { let _ = std::fs::remove_file(dir.join(format!("{}.reg", s.name))); }
+            }
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_dir(&dir);
+            // Sicherungsordner nur entfernen, wenn er jetzt leer ist
+            let _ = std::fs::remove_dir(&t.backup);
         }
-        let _ = std::fs::remove_file(&file);
-        let _ = std::fs::remove_dir(&dir);
-        // Sicherungsordner nur entfernen, wenn er jetzt leer ist
-        let _ = std::fs::remove_dir(&t.backup);
     } else {
         // keine Sicherung (verloren): nur eigene Einträge entfernen
         for s in spots(&t.base, sw) {
-            if points_to_flink(&s.key) {
+            if points_to_flink(&s.key, exe) {
                 reg::delete_tree(&s.key);
             }
         }
@@ -311,7 +328,8 @@ pub fn autostart_on() -> bool {
 /// Der laufende Prozess darf beim Beenden die neuen Einstellungen nicht überschreiben.
 pub fn integrate(on: bool, only_hotkey: bool) -> Result<(), String> {
     let target = Target::user().ok_or("APPDATA fehlt")?;
-    let exe = if target.is_test() {
+    // Zurückgenommen wird nur, was auf die laufende exe zeigt: Daneben kann ein zweites Files installiert sein
+    let exe = if target.is_test() || !on {
         std::env::current_exe().map_err(|e| e.to_string())?
     } else {
         installed_exe().ok_or("LOCALAPPDATA fehlt")?
@@ -334,7 +352,7 @@ pub fn integrate(on: bool, only_hotkey: bool) -> Result<(), String> {
         if !target.is_test() && reg::get_sz(RUN_KEY, RUN_VALUE).is_some_and(|v| v.eq_ignore_ascii_case(&format!("\"{}\" --tray", exe.display()))) {
             set_autostart(false, &exe)?;
         }
-        if [Switch::Folders, Switch::WinE].into_iter().any(|s| spots(&target.base, s).iter().any(|sp| points_to_flink(&sp.key))) {
+        if [Switch::Folders, Switch::WinE].into_iter().any(|s| spots(&target.base, s).iter().any(|sp| points_to_flink(&sp.key, &exe))) {
             return Err("Mindestens eine Zuordnung ist noch aktiv.".into());
         }
         return config.and(folders).and(legacy);
@@ -439,7 +457,7 @@ pub fn uninstall() -> Result<(), String> {
     }
     if let Some(t) = Target::user() {
         for sw in [Switch::Folders, Switch::WinE] {
-            set(&t, sw, false, Path::new(flink_core::name::EXE))?;
+            set(&t, sw, false, &installed_exe().unwrap_or_else(|| PathBuf::from(flink_core::name::EXE)))?;
         }
     }
     reg::delete_value(RUN_KEY, RUN_VALUE);
@@ -461,6 +479,18 @@ pub fn uninstall() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nur_die_eigene_oder_eine_verschwundene() {
+        let hier = std::env::temp_dir().join(format!("lunox-unser-{}", std::process::id())).join(flink_core::name::EXE);
+        std::fs::create_dir_all(hier.parent().unwrap()).unwrap();
+        std::fs::write(&hier, b"x").unwrap();
+        let fremd = Path::new(r"C:\Gibt\Es\Nicht\Lunox Files.exe");
+        assert!(unser(&hier, &hier));
+        assert!(unser(fremd, &hier));
+        assert!(!unser(&hier, fremd), "ein zweites, vorhandenes Files bleibt");
+        assert!(!unser(Path::new(r"C:\Windows\explorer.exe"), &hier));
+        let _ = std::fs::remove_dir_all(hier.parent().unwrap());
+    }
     #[test]
     fn installationsordner() {
         use std::path::{Path, PathBuf};
@@ -542,6 +572,25 @@ mod tests {
     }
 
     #[test]
+    fn ein_zweites_files_behaelt_die_sicherung() {
+        let t = target("zwei");
+        let ordner = std::env::temp_dir().join("flink-test").join("zwei-exe");
+        std::fs::create_dir_all(&ordner).unwrap();
+        let zweite = ordner.join(flink_core::name::EXE);
+        std::fs::write(&zweite, b"x").unwrap();
+        let exe = Path::new(r"C:\Test\Lunox Files.exe");
+        set(&t, Switch::Folders, true, exe).unwrap();
+        let k = format!(r"{}\Folder\shell\open\command", t.base);
+        reg::set_sz(&k, "", &command_value(&zweite, true)).unwrap();
+        set(&t, Switch::Folders, false, exe).unwrap();
+        assert!(reg::exists(&k) && backup_file(&t, Switch::Folders).is_file());
+        set(&t, Switch::Folders, false, &zweite).unwrap();
+        assert!(!reg::exists(&k) && !backup_file(&t, Switch::Folders).exists());
+        let _ = std::fs::remove_dir_all(&ordner);
+        cleanup("zwei");
+    }
+
+    #[test]
     fn win_e_switch_roundtrip() {
         let t = target("wine");
         let exe = Path::new(r"C:\Test\Lunox Files.exe");
@@ -560,7 +609,7 @@ mod tests {
         let exe = Path::new(r"C:\Test\Lunox Files.exe");
         let open = format!(r"{}\Folder\shell\open\command", t.base);
         reg::set_sz(&open, "", r#""C:\Test\anderes.exe" "%1""#).unwrap();
-        assert!(!points_to_flink(&format!(r"{}\Folder\shell\open", t.base)));
+        assert!(!points_to_flink(&format!(r"{}\Folder\shell\open", t.base), exe));
         let backup = backup_file(&t, Switch::Folders);
         std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
         std::fs::write(&backup, r#"{"spots":[]}"#).unwrap();

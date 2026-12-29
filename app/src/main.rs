@@ -96,6 +96,9 @@ pub struct App {
     title: String,
     pub waker: flink_core::Waker,
     window_rect: Option<egui::Rect>,
+    /// Innengröße in Bildpunkten, auf die das Fenster beim Start verkleinert wurde, und Bildpunkte je Punkt.
+    eingepasst: Option<[f32; 2]>,
+    punkt: f32,
     pane_rects: [egui::Rect; 2],
     pub icons: icons::Icons,
     pub sizes: dirsize::DirSizes,
@@ -254,6 +257,7 @@ impl App {
         // Paket 6: Fenster-Unterklasse (Rechtsklickmenü, Ziehen & Ablegen, Gerätemeldungen)
         let mut shell_err = None;
         let mut hwnd = None;
+        let mut eingepasst = None;
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             match cc.window_handle().map(|h| h.as_raw()) {
@@ -276,6 +280,7 @@ impl App {
                     }
                     // eigene Titelleiste (Tabs ganz oben wie im Explorer)
                     titlebar::install(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _));
+                    eingepasst = titlebar::einpassen(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _));
                     hwnd = Some(h.hwnd.get());
                 }
                 _ => shell_err = Some("kein Fenster-Handle".to_string()),
@@ -366,6 +371,8 @@ impl App {
             title: String::new(),
             waker: waker.clone(),
             window_rect: None,
+            eingepasst,
+            punkt: 1.0,
             pane_rects: [egui::Rect::NOTHING; 2],
             icons: icons::Icons::new(&ctx),
             sizes: dirsize::DirSizes::new(waker.clone()),
@@ -653,6 +660,18 @@ impl App {
         });
     }
 
+    /// Eine schon bekannte neuere Version, mit dem Knopf zur Download-Seite.
+    fn neu_hinweis(&self, ui: &mut egui::Ui) {
+        let Some(m) = neu::marke(&self.settings.neu_marke).filter(|m| *m > fassung::eigene() && self.neu_moeglich) else { return };
+        let wann = fassung::wann(m);
+        ui.add_space(4.0);
+        ui.label(format!("Neue Version vom {} da", wann.split(',').next().unwrap_or_default()));
+        if relief::knopf(ui, "Zur Download-Seite", true).clicked() {
+            sys::open_path(std::path::Path::new(neu::SEITE));
+        }
+        ui.add_space(4.0);
+    }
+
     /// Einmal pro Bild: Übergabe abschließen, nach einem Wechsel melden und aufräumen.
     fn version_frame(&mut self, ctx: &egui::Context) {
         if let Some(r) = self.handover.as_ref().and_then(|h| h.try_recv().ok()) {
@@ -696,7 +715,9 @@ impl App {
         s.panes = self.panes.iter().map(|p| p.tabs.iter().map(|t| t.state()).collect()).collect();
         s.active_tabs = self.panes.iter().map(|p| p.active).collect();
         s.split = self.panes.len() > 1;
-        if let Some(r) = self.window_rect {
+        // Eine nur für diesen Bildschirm verkleinerte Größe ersetzt die gemerkte nicht
+        let eingepasst = |r: &egui::Rect| self.eingepasst.is_some_and(|[b, h]| (r.width() * self.punkt - b).abs() < 3.0 && (r.height() * self.punkt - h).abs() < 3.0);
+        if let Some(r) = self.window_rect.filter(|r| !eingepasst(r)) {
             s.window_size = [r.width(), r.height()];
         }
         let json = serde_json::to_string(&self.settings).unwrap_or_default();
@@ -796,6 +817,7 @@ impl App {
                 });
                 if self.neu_moeglich {
                     relief::schalter(ui, &mut self.settings.neu_fragen, "Von selbst nach neuen Versionen sehen");
+                    self.neu_hinweis(ui);
                 }
                 ui.add_space(4.0);
                 ui.strong("Explorer ersetzen");
@@ -1045,7 +1067,7 @@ impl App {
                 });
             }
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-                let mut cx = ListCtx { show_hidden, widths: &mut settings.col_widths, mode: settings.view, icons, sizes, git: marks.as_ref(), cut: cut_set, colors, picking: color_pick.is_some() };
+                let mut cx = ListCtx { show_hidden, widths: &mut settings.col_widths, mode: settings.view, icons, sizes, git: marks.as_ref(), cut: cut_set, colors, picking: color_pick.is_some() || settings.einfuehrung };
                 if search.active(p) {
                     search.results_ui(ui, p, cx.icons, colors);
                 } else if let Some(v) = tab.virt.as_mut() {
@@ -1252,6 +1274,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.version_frame(&ctx);
         self.neu_frame(&ctx);
+        self.punkt = ctx.pixels_per_point();
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F11)) {
             titlebar::vollbild(&ctx, !titlebar::ist_vollbild());
         }
@@ -1473,15 +1496,8 @@ impl eframe::App for App {
                     }
                     ui.add_space(4.0);
                 }
-                let marke = neu::marke(&self.settings.neu_marke).filter(|m| *m > fassung::eigene() && self.neu_moeglich && self.settings.neu_fragen);
-                if let Some(m) = marke {
-                    let wann = fassung::wann(m);
-                    ui.add_space(4.0);
-                    ui.label(format!("Neue Version vom {} da", wann.split(',').next().unwrap_or_default()));
-                    if relief::knopf(ui, "Zur Download-Seite", true).clicked() {
-                        sys::open_path(std::path::Path::new(neu::SEITE));
-                    }
-                    ui.add_space(4.0);
+                if self.settings.neu_fragen {
+                    self.neu_hinweis(ui);
                 }
                 ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     chrome::sidebar(ui, &pins, &places, &drives, &cur, &self.recent, &self.colors, &mut side_acts);
