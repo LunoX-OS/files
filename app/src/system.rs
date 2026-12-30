@@ -339,7 +339,7 @@ pub fn integrate(on: bool, only_hotkey: bool) -> Result<(), String> {
     if !on && !only_hotkey && crate::tray::secondary_running() {
         return Err(concat!("Bitte zuerst alle zusätzlichen ", flink_core::app_name!(), "-Fenster schließen.").into());
     }
-    if !crate::tray::quit_running(8000) { return Err(concat!(flink_core::app_name!(), " ist noch beschäftigt.").into()); }
+    if !crate::tray::quit_running(crate::tray::ENDE_FRIST_MS) { return Err(concat!(flink_core::app_name!(), " ist noch beschäftigt.").into()); }
     if !on && !only_hotkey {
         // Auch bei einer defekten Einstellungsdatei die anderen Schalter zurücknehmen.
         let config = crate::Settings::read().and_then(|mut s| {
@@ -375,7 +375,18 @@ pub fn integrate(on: bool, only_hotkey: bool) -> Result<(), String> {
         }
     }
     if (on || only_hotkey) && !target.is_test() {
-        Command::new(exe).arg("--tray").spawn().map_err(|e| e.to_string())?;
+        starte_im_hintergrund(&exe).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Startet Files im Hintergrund und wartet, bis seine Sperre steht: vorher träfe ein sofort folgendes
+/// Zurücksetzen ins Leere. Die Einstellungen stehen schon, deshalb ist Zeitablauf kein Fehler.
+fn starte_im_hintergrund(exe: &Path) -> std::io::Result<()> {
+    let mut kind = Command::new(exe).arg("--tray").spawn()?;
+    let t = std::time::Instant::now();
+    while !crate::tray::laeuft() && matches!(kind.try_wait(), Ok(None)) && t.elapsed().as_millis() < crate::tray::ENDE_FRIST_MS as u128 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     Ok(())
 }
@@ -404,7 +415,7 @@ pub fn install() -> Result<(), String> {
     }
     let first = !reg::exists(UNINSTALL_KEY);
     let was_running = !crate::tray::quit_running(0);
-    if was_running && !crate::tray::quit_running(8000) {
+    if was_running && !crate::tray::quit_running(crate::tray::ENDE_FRIST_MS) {
         return Err(concat!("die laufende ", flink_core::app_name!(), "-Version beendet sich nicht").into());
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("Ordner {}: {e}", dir.display()))?;
@@ -444,7 +455,7 @@ pub fn install() -> Result<(), String> {
         set_autostart(true, &dest)?;
     }
     if first || was_running || autostart_on() {
-        let _ = Command::new(&dest).arg("--tray").spawn();
+        let _ = starte_im_hintergrund(&dest);
     }
     Ok(())
 }
@@ -456,7 +467,7 @@ pub fn uninstall() -> Result<(), String> {
         return Err(concat!("Bitte zuerst alle zusätzlichen ", flink_core::app_name!(), "-Fenster schließen.").into());
     }
     // Zuerst beenden: Kopiert es noch, wird gar nichts geändert
-    if !crate::tray::quit_running(8000) {
+    if !crate::tray::quit_running(crate::tray::ENDE_FRIST_MS) {
         return Err(concat!(flink_core::app_name!(), " ist noch beschäftigt.").into());
     }
     if let Some(t) = Target::user() {

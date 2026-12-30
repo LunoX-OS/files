@@ -126,7 +126,7 @@ pub fn setup_sperre(kennung: &str) {
 
 /// Sperre für "nur eine Instanz". `false`: es läuft (oder startet gerade) schon eine.
 pub fn claim() -> bool {
-    let name = wide(&format!("Local\\{}-{}", flink_core::name::ID, instance_tag()));
+    let name = instanz_name();
     unsafe {
         match CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
             // Griff bleibt bis zum Prozessende offen (gehört der Instanz)
@@ -140,9 +140,26 @@ pub fn claim() -> bool {
     }
 }
 
+fn instanz_name() -> Vec<u16> {
+    wide(&format!("Local\\{}-{}", flink_core::name::ID, instance_tag()))
+}
+
+fn mutex_da(name: &[u16]) -> bool {
+    unsafe {
+        let Ok(h) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) else { return false };
+        let _ = CloseHandle(h);
+        true
+    }
+}
+
+/// Läuft eine Instanz? Die Sperre aus claim() steht schon, bevor es das Fenster gibt.
+pub fn laeuft() -> bool {
+    mutex_da(&instanz_name()) || find_running().is_some()
+}
+
 /// Neue Fassung nach einem Wechsel: die alte läuft noch kurz, deshalb die Sperre nur mithalten.
 pub fn claim_after_update() {
-    let name = wide(&format!("Local\\{}-{}", flink_core::name::ID, instance_tag()));
+    let name = instanz_name();
     unsafe {
         // Griff bleibt bis zum Prozessende offen
         let _ = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
@@ -161,12 +178,7 @@ fn secondary_name() -> Vec<u16> {
 /// Jedes Zusatzfenster hält den gleichen, separaten Mutex bis zum Prozessende offen.
 /// Der Installer kann so vor dem Beenden der Hauptinstanz auf offene Fenster hinweisen.
 pub fn secondary_running() -> bool {
-    let name = secondary_name();
-    unsafe {
-        let Ok(h) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) else { return false };
-        let _ = CloseHandle(h);
-        true
-    }
+    mutex_da(&secondary_name())
 }
 
 pub fn init_secondary(main: isize, ctx: &egui::Context) {
@@ -208,7 +220,18 @@ fn open_window() {
 
 /// Schickt einen Text an die laufende Instanz. `true` = angekommen und verstanden.
 pub fn send(text: &str) -> bool {
+    senden(text) == Some(true)
+}
+
+/// Nimmt die laufende Instanz gerade Nachrichten an? Beim Starten gibt es das Fenster schon, bevor sie zuhört.
+pub fn antwortet() -> bool {
     let Some(h) = find_running() else { return false };
+    unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None).0 != 0 }
+}
+
+/// `None`: keine Antwort (noch kein Fenster oder beschäftigt), sonst Ja oder Nein der Instanz.
+fn senden(text: &str) -> Option<bool> {
+    let h = find_running()?;
     let data: Vec<u16> = text.encode_utf16().collect();
     let cds = COPYDATASTRUCT { dwData: COPY_ID, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
     unsafe {
@@ -226,24 +249,37 @@ pub fn send(text: &str) -> bool {
             5000,
             Some(&mut res),
         );
-        ok.0 != 0 && res == 1
+        (ok.0 != 0).then_some(res == 1)
     }
 }
 
+/// So lange warten Setup, Zurücksetzen und Entfernen: ein schwacher PC braucht nach dem Start lange.
+pub const ENDE_FRIST_MS: u64 = 60_000;
+
 /// Bittet die laufende Instanz, sich zu beenden, und wartet bis zu `ms` darauf. `true` = keine läuft mehr.
 pub fn quit_running(ms: u64) -> bool {
-    if find_running().is_none() {
-        return true;
-    }
-    send("quit");
+    warte_auf_ende(std::time::Duration::from_millis(ms), laeuft, || senden("quit"))
+}
+
+/// Bittet wiederholt, bis die Instanz antwortet. Ihr Nein (es wird noch kopiert) gilt sofort.
+fn warte_auf_ende(frist: std::time::Duration, laeuft: impl Fn() -> bool, mut bitten: impl FnMut() -> Option<bool>) -> bool {
     let t = std::time::Instant::now();
-    while t.elapsed().as_millis() < ms as u128 {
-        if find_running().is_none() {
+    let mut zugesagt = false;
+    loop {
+        if !laeuft() {
             return true;
+        }
+        if t.elapsed() >= frist {
+            return false;
+        }
+        if !zugesagt {
+            match bitten() {
+                Some(false) => return false,
+                a => zugesagt = a.is_some(),
+            }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    false
 }
 
 /// Aufträge seit dem letzten Bild.
@@ -784,6 +820,44 @@ mod tests {
         assert_eq!(calls, 2);
         assert!(!filter_e(&held, WM_SYSKEYDOWN, || false));
         assert!(!filter_e(&held, WM_SYSKEYUP, || unreachable!()));
+    }
+}
+
+#[cfg(test)]
+mod ende_tests {
+    use super::{mutex_da, warte_auf_ende, wide};
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    /// Ohne echte Namen und Nachrichten: die träfen ein laufendes Programm.
+    fn lauf(ms: u64, antworten: &[Option<bool>], weg_nach: usize) -> (bool, usize) {
+        let gefragt = Cell::new(0);
+        let geschaut = Cell::new(0);
+        let ende = warte_auf_ende(
+            Duration::from_millis(ms),
+            || geschaut.replace(geschaut.get() + 1) < weg_nach,
+            || antworten[gefragt.replace(gefragt.get() + 1)],
+        );
+        (ende, gefragt.get())
+    }
+
+    #[test]
+    fn bitte_wird_wiederholt_und_ein_nein_gilt_sofort() {
+        assert_eq!(lauf(5000, &[None, None, Some(true)], 5), (true, 3));
+        assert_eq!(lauf(5000, &[Some(false)], 9), (false, 1));
+        assert_eq!(lauf(5000, &[], 0), (true, 0));
+        assert_eq!(lauf(0, &[], 9), (false, 0));
+    }
+
+    #[test]
+    fn sperre_wird_erkannt() {
+        use windows::Win32::System::Threading::CreateMutexW;
+        let name = wide(&format!("Local\\flink-test-sperre-{}", std::process::id()));
+        assert!(!mutex_da(&name));
+        let h = unsafe { CreateMutexW(None, false, windows::core::PCWSTR(name.as_ptr())) }.unwrap();
+        assert!(mutex_da(&name));
+        unsafe { windows::Win32::Foundation::CloseHandle(h) }.unwrap();
+        assert!(!mutex_da(&name));
     }
 }
 

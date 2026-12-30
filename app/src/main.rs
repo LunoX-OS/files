@@ -1819,14 +1819,20 @@ fn main() -> eframe::Result {
         }
         let msg = tray::encode(args.cmd.as_ref());
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(5) {
-            if tray::send(&msg) {
+        // Auch wenn das Hauptfenster gerade blockiert ist, nie einen zweiten Hook starten.
+        args.secondary = true;
+        while started.elapsed() < Duration::from_secs(30) {
+            // Hat sich die andere inzwischen beendet, wird dieser Start die Hauptinstanz
+            if tray::claim() {
+                args.secondary = false;
+                break;
+            }
+            // Erst senden, wenn sie zuhört: eine abgelaufene Nachricht käme doch noch an und öffnete ein zweites Fenster
+            if tray::antwortet() && tray::send(&msg) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        // Auch wenn das Hauptfenster gerade blockiert ist, nie einen zweiten Hook starten.
-        args.secondary = true;
     }
     tray::START_HIDDEN.store(args.tray, std::sync::atomic::Ordering::Relaxed);
     // OLE selbst starten (Zwischenablage, Ziehen & Ablegen); winits eigenes Drop-Ziel bleibt aus,

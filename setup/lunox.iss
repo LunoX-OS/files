@@ -85,6 +85,8 @@ en.AuchHelfer=%n%n“{#HelferName}” has to be closed as well.
 #endif
 de.KeineKopie=Von der jetzigen Version ließ sich keine Sicherung anlegen. Es wurde nichts geändert.
 en.KeineKopie=The current version could not be backed up. Nothing has been changed.
+de.ErsterStart=%1 startet. Auf langsamen PCs dauert das beim ersten Mal bis zu 3 Minuten.
+en.ErsterStart=%1 is starting. On slow PCs the first start can take up to 3 minutes.
 de.WiederAlt=Die neue Version von %1 startet auf diesem PC nicht. Du hast wieder die vorherige.
 en.WiederAlt=The new version of %1 does not start on this PC. The previous one is back in place.
 de.StartetNicht=%1 ist installiert, zeigt aber kein Fenster.
@@ -145,6 +147,14 @@ type
     hMonitor: THandle;
     Prozess: THandle;
   end;
+  // MSG, 32 Bit
+  TNachricht = record
+    Fenster: HWND;
+    Art: DWORD;
+    W, L: DWORD;
+    Zeit: DWORD;
+    X, Y: Integer;
+  end;
 
 function ShellExecuteEx(var S: TStart): BOOL; external 'ShellExecuteExW@shell32.dll stdcall';
 function CreateEvent(Schutz: DWORD; VonHand, Gesetzt: BOOL; Name: String): THandle; external 'CreateEventW@kernel32.dll stdcall';
@@ -158,6 +168,9 @@ function GetCurrentProcessId: DWORD; external 'GetCurrentProcessId@kernel32.dll 
 function GetProcessId(H: THandle): DWORD; external 'GetProcessId@kernel32.dll stdcall';
 function GetWindowThreadProcessId(H: HWND; var Pid: DWORD): DWORD; external 'GetWindowThreadProcessId@user32.dll stdcall';
 function FindWindowEx(Eltern, Nach: HWND; Klasse: String; Titel: DWORD): HWND; external 'FindWindowExW@user32.dll stdcall';
+function PeekMessage(var M: TNachricht; H: HWND; Von, Bis, Weg: DWORD): BOOL; external 'PeekMessageW@user32.dll stdcall';
+function TranslateMessage(var M: TNachricht): BOOL; external 'TranslateMessage@user32.dll stdcall';
+function DispatchMessage(var M: TNachricht): DWORD; external 'DispatchMessageW@user32.dll stdcall';
 function IsWindowVisible(H: HWND): BOOL; external 'IsWindowVisible@user32.dll stdcall';
 
 var
@@ -309,7 +322,16 @@ begin
   until Result or (H = 0);
 end;
 // Startet die neue Fassung und wartet, bis sie ihr Fenster meldet. Sonst geht genau dieser Versuch wieder zu.
-// shortcut: das Fenster des Setups zeichnet so lange nicht, bei Klagen ueber „Keine Rueckmeldung“ einen Timer nehmen
+// Haelt das Fenster des Setups am Leben, sonst schreibt Windows nach 5 Sekunden „Keine Rueckmeldung“ dran
+procedure Weiterlaufen;
+var
+  M: TNachricht;
+begin
+  while PeekMessage(M, 0, 0, 0, 1) do begin  // PM_REMOVE
+    TranslateMessage(M);
+    DispatchMessage(M);
+  end;
+end;
 function StehtFenster: Boolean;
 var
   E, P: THandle;
@@ -322,11 +344,19 @@ begin
   P := Starten('--nach ' + IntToStr(GetCurrentProcessId));
   if P <> 0 then begin
     N := 0;
+    // Gesperrt, damit in dieser Zeit niemand abbricht oder schliesst
+    WizardForm.Enabled := False;
+    WizardForm.StatusLabel.Caption := FmtMessage(CustomMessage('ErsterStart'), ['{#Zeigt}']);
+    WizardForm.FilenameLabel.Caption := '';
+    WizardForm.ProgressGauge.Style := npbstMarquee;
     repeat
-      Result := WaitForSingleObject(E, 200) = EINGETRETEN;
+      Weiterlaufen;
+      Result := WaitForSingleObject(E, 50) = EINGETRETEN;
       // Bis zu 180 Sekunden: Zwei Kerne ohne Grafikkarte brauchen lange bis zum ersten Bild. Solange jemand den Grund liest, laeuft die Zeit nicht.
       if not Meldung(P) then N := N + 1;
-    until Result or (N >= 900) or (WaitForSingleObject(P, 0) = EINGETRETEN);
+    until Result or (N >= 3600) or (WaitForSingleObject(P, 0) = EINGETRETEN);
+    WizardForm.ProgressGauge.Style := npbstNormal;
+    WizardForm.Enabled := True;
     if not Result then begin
       TerminateProcess(P, 1);
       WaitForSingleObject(P, 5000);
