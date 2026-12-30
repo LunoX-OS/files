@@ -14,6 +14,7 @@
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::core::{implement, Error, Ref, Result};
 use windows::Win32::Foundation::{E_UNEXPECTED, HWND, POINT, POINTL};
@@ -239,7 +240,10 @@ impl IDropTarget_Impl for DropTarget_Impl {
                     // Der in DragOver gewählte Effekt (Standard: Verschieben/Kopieren je nach Laufwerk) gilt
                     // auch beim Ablegen; alle Effekte freizugeben ließ die Shell bei mehreren Dateien
                     // Verknüpfungen anlegen.
-                    if unsafe { t.Drop(&data, grfkeystate, *pt, &mut eff) }.is_err() {
+                    ABLEGEN.fetch_add(1, Ordering::Relaxed);
+                    let ging = unsafe { t.Drop(&data, grfkeystate, *pt, &mut eff) };
+                    ABLEGEN.fetch_sub(1, Ordering::Relaxed);
+                    if ging.is_err() {
                         eff = DROPEFFECT_NONE;
                     }
                 } else {
@@ -259,6 +263,14 @@ impl IDropTarget_Impl for DropTarget_Impl {
             Ok(())
         })
     }
+}
+
+static ABLEGEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Kopiert oder verschiebt Windows gerade etwas, das hier abgelegt wurde? `Drop` kehrt erst danach zurück,
+/// verarbeitet dabei aber weiter Fensternachrichten, auch "Schließen" und "Beenden".
+pub fn legt_ab() -> bool {
+    ABLEGEN.load(Ordering::Relaxed) > 0
 }
 
 /// Meldet das Ablage-Ziel am Fenster an. Vorher muss im UI-Thread `OleInitialize` gelaufen sein,

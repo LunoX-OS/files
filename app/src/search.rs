@@ -11,7 +11,7 @@ use crate::view::{self, row_h};
 use crate::{sys, App};
 use egui::{pos2, vec2, Color32, CornerRadius, Key, Modifiers, Rect, Sense, Stroke, Ui};
 use flink_core::sort::fold;
-use flink_search::{Engine, EngineOptions, Hit, Phase, SearchOptions, SearchResult};
+use flink_search::{Engine, EngineOptions, Hit, Order, Phase, SearchOptions, SearchResult};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -265,12 +265,21 @@ impl Search {
         let r = if text.trim().is_empty() {
             SearchResult { complete: engine.is_ready(), ..Default::default() }
         } else {
-            engine.search(text, &SearchOptions { limit: LIMIT, show_hidden, scope: None })
+            let ps = &self.panes[p];
+            let order = match ps.sort {
+                SortBy::Name => Some((Order::Name, ps.desc)),
+                SortBy::Modified => Some((Order::Modified, ps.desc)),
+                SortBy::Size => Some((Order::Size, ps.desc)),
+                _ => None,
+            };
+            engine.search(text, &SearchOptions { limit: LIMIT, show_hidden, scope: None, order })
         };
         let ps = &mut self.panes[p];
         let keep_focus = ps.focus.and_then(|f| ps.result.hits.get(f)).map(|h| h.path.clone());
         ps.result = r;
         sort_hits(&mut ps.result.hits, ps.sort, ps.desc, text);
+        // Je Laufwerk kommen bis zu LIMIT der vordersten
+        ps.result.hits.truncate(LIMIT);
         ps.focus = keep_focus.and_then(|k| ps.result.hits.iter().position(|h| h.path == k));
         let live: HashSet<&PathBuf> = ps.result.hits.iter().map(|h| &h.path).collect();
         ps.sel.retain(|s| live.contains(s));
@@ -327,6 +336,8 @@ impl Search {
                 sort_hits(&mut ps.result.hits, ps.sort, ps.desc, &q);
                 ps.focus = keep.and_then(|k| ps.result.hits.iter().position(|h| h.path == k));
                 ps.anchor = ps.focus;
+                // Mehr Treffer als gezeigt: neu holen, damit über alle sortiert wird
+                ps.force |= ps.result.total > ps.result.hits.len();
             }
             x += w;
         }
@@ -370,7 +381,7 @@ impl Search {
             for i in range {
                 let h = ps.result.hits[i].clone();
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h()), Sense::hover());
-                let resp = ui.interact(rect, egui::Id::NULL.with(("such_treffer", p, i)), Sense::click());
+                let resp = ui.interact(rect, egui::Id::NULL.with(("such_treffer", p, &h.path)), Sense::click());
                 let selected = ps.sel.contains(&h.path);
                 crate::theme::row_bg(ui.painter(), rect, selected, resp.hovered(), ps.focus == Some(i));
                 let ext = if h.is_dir { "" } else { h.name.rsplit_once('.').map(|(_, e)| e).unwrap_or("") };
@@ -549,6 +560,10 @@ impl App {
             return;
         }
         let in_field = ctx.memory(|m| m.has_focus(filter_id(p)));
+        // Ein anderes Textfeld (Pfadleiste) hat die Tasten: Entf darf dann keinen Treffer löschen
+        if ctx.egui_wants_keyboard_input() && !in_field {
+            return;
+        }
         let ctrl = Modifiers::COMMAND;
         let n = self.search.panes[p].result.hits.len();
         let (esc, enter, ctrl_enter, down, up, pgdn, pgup, shift) = ctx.input_mut(|i| {
@@ -651,13 +666,18 @@ impl App {
                 self.search.acts.push((p, SAct::Reveal(h.path.clone())));
             }
         }
-        if !sel.is_empty() {
-            if copy || cut {
-                self.search.acts.push((p, SAct::Copy(sel.clone(), cut)));
-            }
-            if del {
-                self.search.acts.push((p, SAct::Recycle(sel)));
-            }
+        if copy && !sel.is_empty() {
+            self.search.acts.push((p, SAct::Copy(sel, false)));
+        }
+        // Ausschneiden und Löschen treffen nur das Markierte, nicht die bloße Zeile mit dem Rahmen
+        let mut markiert: Vec<PathBuf> = self.search.panes[p].sel.iter().cloned().collect();
+        markiert.sort();
+        // Umschalt+Entf meldet egui als Ausschneiden
+        if cut && !shift && !markiert.is_empty() {
+            self.search.acts.push((p, SAct::Copy(markiert.clone(), true)));
+        }
+        if del && !markiert.is_empty() {
+            self.search.acts.push((p, SAct::Recycle(markiert)));
         }
         if back {
             self.search.panes[p].on = false;

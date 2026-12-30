@@ -2,6 +2,7 @@
 //! Verknüpfungen auflösen, Öffnen mit / als Administrator, Dateiaufträge im Hintergrund.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -34,7 +35,11 @@ mod id {
 
 const OPEN_VERBS: [&str; 5] = ["open", "explore", "opennewwindow", "opennewtab", "opennewprocess"];
 
+static OFFEN: AtomicUsize = AtomicUsize::new(0);
+
 struct RunningJob {
+    /// Rückgängig über Laufwerke: (vorher, jetzt), damit der Schritt bei einem Fehler nicht verloren geht.
+    zurueck: Option<Vec<(PathBuf, PathBuf)>>,
     handle: fileop::Handle,
     kind: Kind,
     from_cut: bool,
@@ -69,6 +74,10 @@ impl App {
 
     /// Echtes Rechtsklickmenü für die Liste. `background`: freie Fläche. `at`: Position in egui-Punkten.
     pub fn open_list_menu(&mut self, pane: usize, background: bool, at: Option<egui::Pos2>, ctrl: bool) {
+        // Das Windows-Menü fragt im Fensterfaden nach: auf einem toten Laufwerk stünde das Fenster
+        if self.panes.get(pane).is_some_and(|p| p.tabs[p.active].antwortet_nicht()) {
+            return self.pane_tab(pane).flash("Der Ordner antwortet nicht");
+        }
         if shellhost::busy() {
             return;
         }
@@ -96,8 +105,8 @@ impl App {
                 targets: vec![target_name(&dir)],
                 pidls: Vec::new(),
                 dir: Some(dir.clone()),
-                own: vec![item(id::NEW_FOLDER, "Neuer Ordner\tStrg+Umschalt+N"), item(id::TERMINAL, "In Terminal öffnen").map(OwnItem::dedupe), item(id::COPY_PATH, "Pfad kopieren")],
-                fallback: vec![item(id::PASTE, "Einfügen\tStrg+V"), item(id::PROPERTIES, "Eigenschaften")],
+                own: vec![item(id::NEW_FOLDER, "Neuer Ordner\tStrg+Umschalt+N"), item(id::PASTE, "Einfügen\tStrg+V").map(OwnItem::dedupe), item(id::TERMINAL, "In Terminal öffnen").map(OwnItem::dedupe), item(id::COPY_PATH, "Pfad kopieren")],
+                fallback: vec![item(id::PROPERTIES, "Eigenschaften")],
                 intercept: vec!["paste"],
                 screen,
                 extended: false,
@@ -578,8 +587,20 @@ impl App {
         }
     }
 
+    pub fn jobs_nach_links(&mut self) {
+        JOBS.with(|j| j.borrow_mut().iter_mut().for_each(|x| x.pane = 0));
+    }
+
+    pub fn cancel_jobs(&mut self, pane: usize) {
+        JOBS.with(|j| j.borrow().iter().filter(|x| x.pane == pane).for_each(|x| x.handle.ctrl.cancel()));
+    }
+
     /// Auftrag im Hintergrund starten (Fortschritt in der Statuszeile, Rückgängig danach).
-    pub fn start_job(&mut self, mut job: Job, from_cut: bool) {
+    pub fn start_job(&mut self, job: Job, from_cut: bool) {
+        self.start_job_als(job, from_cut, None);
+    }
+
+    pub fn start_job_als(&mut self, mut job: Job, from_cut: bool, zurueck: Option<Vec<(PathBuf, PathBuf)>>) {
         if let Some(h) = shellhost::hwnd_isize() {
             job = job.owner(h);
         }
@@ -588,10 +609,11 @@ impl App {
         let seq = clipboard::sequence();
         let handle = fileop::spawn(job);
         let pane = self.active_pane;
-        JOBS.with(|j| j.borrow_mut().push(RunningJob { handle, kind, from_cut, seq, pane, count }));
+        OFFEN.fetch_add(1, Ordering::Relaxed);
+        JOBS.with(|j| j.borrow_mut().push(RunningJob { handle, kind, from_cut, seq, pane, count, zurueck }));
     }
 
-    fn poll_jobs(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_jobs(&mut self, ctx: &egui::Context) {
         let mut done = Vec::new();
         let mut running = Vec::new();
         JOBS.with(|j| {
@@ -623,7 +645,8 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
         for j in done {
-            let RunningJob { handle, kind, from_cut, seq, pane, count } = j;
+            OFFEN.fetch_sub(1, Ordering::Relaxed);
+            let RunningJob { handle, kind, from_cut, seq, pane, count, zurueck } = j;
             let msg = match handle.wait() {
                 Ok(out) => {
                     let halb = out.aborted;
@@ -633,6 +656,8 @@ impl App {
                         self.colors.moved(&out.pairs);
                     }
                     match kind {
+                        // Rückgängig legt keinen neuen Schritt an, sonst pendelt Strg+Z
+                        _ if zurueck.is_some() => {}
                         Kind::Move if ganz => self.undo.push(ops::Undo::Move { pairs: out.pairs }),
                         Kind::Copy if ganz => self.undo.push(ops::Undo::Copy { created: out.pairs.into_iter().map(|(_, d)| d).collect() }),
                         Kind::Move | Kind::Copy => self.undo.push(ops::Undo::Unklar),
@@ -643,6 +668,8 @@ impl App {
                         self.clipboard = None;
                     }
                     match kind {
+                        Kind::Recycle if out.endgueltig && count == 1 => "1 Element endgültig gelöscht (nicht im Papierkorb)".to_string(),
+                        Kind::Recycle if out.endgueltig => "Gelöscht, aber nicht alles liegt im Papierkorb".to_string(),
                         _ if halb => "Abgebrochen".to_string(),
                         Kind::Copy => format!("{count} Element(e) kopiert"),
                         Kind::Move => format!("{count} Element(e) verschoben"),
@@ -652,12 +679,16 @@ impl App {
                 }
                 Err(e) => {
                     // Ein Teil kann schon geschehen sein
-                    if matches!(kind, Kind::Copy | Kind::Move) {
+                    if zurueck.is_none() && matches!(kind, Kind::Copy | Kind::Move) {
                         self.undo.push(ops::Undo::Unklar);
                     }
                     format!("Fehler: {}", e.message())
                 }
             };
+            // Was noch am neuen Ort liegt, lässt sich später noch einmal zurücknehmen
+            if let Some(pairs) = zurueck {
+                self.undo_behalten(pairs);
+            }
             let t = self.pane_tab(pane);
             if matches!(kind, Kind::Recycle | Kind::DeletePermanent) {
                 t.sel.clear();
@@ -669,7 +700,8 @@ impl App {
 
 /// Kopiert, verschiebt oder löscht Lunox Files gerade etwas?
 pub fn jobs_running() -> bool {
-    JOBS.with(|j| !j.borrow().is_empty())
+    // Auch, was die Shell selbst im Fensterfaden kopiert: Beenden würde es abbrechen
+    OFFEN.load(Ordering::Relaxed) > 0 || shellhost::shell_arbeitet()
 }
 
 /// Liegt der Ordner in einem Cloud-Sync-Ordner (OneDrive …)? Ergebnis wird je Ordner gemerkt.

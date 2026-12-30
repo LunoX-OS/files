@@ -114,6 +114,8 @@ pub struct Options<'a> {
     pub dir: Option<&'a Path>,
     pub ctrl: bool,
     pub shift: bool,
+    /// "Umbenennen" anbieten. Ohne Liste, die den Namen bearbeiten kann, meldet die Shell "Nicht implementiert".
+    pub umbenennen: bool,
 }
 
 thread_local! {
@@ -215,7 +217,10 @@ pub fn show(
             }
             pos += 1;
         }
-        let mut flags = CMF_NORMAL | CMF_EXPLORE | CMF_CANRENAME;
+        let mut flags = CMF_NORMAL | CMF_EXPLORE;
+        if opt.umbenennen {
+            flags |= CMF_CANRENAME;
+        }
         if opt.extended {
             flags |= CMF_EXTENDEDVERBS;
         }

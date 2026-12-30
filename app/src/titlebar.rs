@@ -115,6 +115,12 @@ pub fn einpassen(hwnd: HWND) -> Option<[f32; 2]> {
     }
 }
 
+/// Darf diese Innengröße (Bildpunkte) die gemerkte ersetzen? Nach dem Einpassen erst, wenn jemand das Fenster
+/// wirklich kleiner gezogen hat. Alles ab der eingepassten Größe stammt vom Bildschirm, auch ein noch altes Bild davor.
+pub fn merken(px: [f32; 2], eingepasst: Option<[f32; 2]>) -> bool {
+    eingepasst.is_none_or(|[b, h]| px[0] < b - 3.0 || px[1] < h - 3.0)
+}
+
 /// Aus dem Fenster-Unterklassen-Verfahren (shellhost).
 pub fn hook(hwnd: HWND, msg: u32, wp: windows::Win32::Foundation::WPARAM, lp: LPARAM) -> Option<LRESULT> {
     if !ACTIVE.get() {
@@ -316,4 +322,18 @@ pub fn sidebar_header(ui: &mut Ui, logo: &egui::TextureHandle, x: &[egui::Textur
     );
     drag_area(full);
     ui.allocate_rect(Rect::from_min_max(row.min, Pos2::new(row.right(), row.bottom())), Sense::hover());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merken;
+    #[test]
+    fn die_gemerkte_groesse_ueberlebt_einen_kleinen_bildschirm() {
+        let klein = Some([1024.0, 720.0]);
+        assert!(merken([4000.0, 3000.0], None));
+        assert!(!merken([4000.0, 3000.0], klein), "Bild von vor dem Einpassen");
+        assert!(!merken([1024.0, 720.0], klein));
+        assert!(!merken([1022.0, 719.0], klein), "Rundung");
+        assert!(merken([900.0, 720.0], klein), "selbst kleiner gezogen");
+    }
 }

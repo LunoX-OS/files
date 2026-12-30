@@ -38,7 +38,8 @@ impl App {
 
     /// Strg+C / Strg+X: Dateien in die Windows-Zwischenablage (Paket 6, austauschbar mit dem Explorer).
     pub fn do_copy(&mut self, _ctx: &egui::Context, cut: bool) {
-        let paths = self.selected_or_focus();
+        // Ausschneiden trifft nur, was sichtbar ausgewählt ist, nicht den bloßen Rahmen
+        let paths = if cut { self.selected() } else { self.selected_or_focus() };
         self.copy_paths(&paths, cut);
     }
 
@@ -47,9 +48,15 @@ impl App {
         self.paste_into_current();
     }
 
+    /// Nur die Auswahl: Nach Strg+Leertaste oder Strg+Klick bleibt der Rahmen auf der abgewählten Datei.
+    fn selected(&mut self) -> Vec<PathBuf> {
+        let t = self.tab();
+        if t.virt.is_some() { Vec::new() } else { t.selected_paths() }
+    }
+
     /// Entf: in den Papierkorb (im Hintergrund über die Shell).
     pub fn do_recycle(&mut self) {
-        let paths = self.selected_or_focus();
+        let paths = self.selected();
         if paths.is_empty() {
             return;
         }
@@ -58,13 +65,22 @@ impl App {
 
     pub fn do_undo(&mut self) {
         match self.undo.pop() {
+            Some(ops::Undo::Move { pairs }) if pairs.iter().any(|(a, b)| ops::anderes_laufwerk(a, b)) => self.undo_ueber_laufwerke(pairs),
             Some(u) => {
+                // Bei einem Fehler bleibt der Schritt für das, was noch am neuen Ort liegt
+                let verschoben = match &u {
+                    ops::Undo::Move { pairs } => pairs.clone(),
+                    _ => Vec::new(),
+                };
                 let mut pairs = Vec::new();
                 let result = ops::undo(u, &mut |a, b| pairs.push((a.to_path_buf(), b.to_path_buf())));
                 self.colors.moved(&pairs);
                 let msg = match result {
                     Ok(m) => m,
-                    Err(e) => format!("Rückgängig fehlgeschlagen: {e}"),
+                    Err(e) => {
+                        self.undo_behalten(verschoben);
+                        format!("Rückgängig fehlgeschlagen: {e}")
+                    }
                 };
                 self.tab().flash(msg);
             }
@@ -72,10 +88,36 @@ impl App {
         }
     }
 
+    pub(crate) fn undo_behalten(&mut self, pairs: Vec<(PathBuf, PathBuf)>) {
+        let rest: Vec<_> = pairs.into_iter().filter(|(_, jetzt)| jetzt.symlink_metadata().is_ok()).collect();
+        if !rest.is_empty() {
+            self.undo.insert(0, ops::Undo::Move { pairs: rest });
+        }
+    }
+
+    /// Über Laufwerke kann nicht umbenannt werden: je Zielordner ein Verschiebe-Auftrag im Hintergrund.
+    /// Ersetzt wird nichts. Belegtes bleibt für später, inzwischen anders Benanntes bleibt, wo es ist.
+    fn undo_ueber_laufwerke(&mut self, pairs: Vec<(PathBuf, PathBuf)>) {
+        let (gruppen, liegen, umbenannt) = ops::rueckweg(pairs);
+        if !liegen.is_empty() || umbenannt > 0 {
+            self.tab().flash(format!("{} Element(e) bleiben am neuen Ort (Platz belegt oder Name geändert)", liegen.len() + umbenannt));
+            self.undo_behalten(liegen);
+        }
+        for (ordner, pairs) in gruppen {
+            let quellen = pairs.iter().map(|(_, jetzt)| jetzt.clone()).collect();
+            self.start_job_als(flink_shell::fileop::Job::mv(quellen, ordner), false, Some(pairs));
+        }
+    }
+
     pub fn start_rename(&mut self) {
+        let sh = self.settings.show_hidden;
         let t = self.tab();
         let name = if t.sel.len() == 1 { t.sel.iter().next().cloned() } else { t.focus.clone() };
         if let Some(name) = name {
+            // F2 bei weggescrollter Datei: erst hinscrollen, sonst gibt es kein Feld
+            if let Some(pos) = t.pos_of(&name, sh) {
+                t.ensure_visible(pos, false);
+            }
             t.rename = Some(Rename { orig: name.clone(), text: name, first: true });
         }
     }
@@ -83,6 +125,9 @@ impl App {
     pub fn new_folder(&mut self) {
         if self.tab().virt.is_some() {
             return;
+        }
+        if self.tab().antwortet_nicht() {
+            return self.tab().flash("Der Ordner antwortet nicht");
         }
         let dir = self.tab().path().to_path_buf();
         let base = dir.join("Neuer Ordner");
@@ -111,6 +156,10 @@ impl App {
         let t = self.tab();
         if new.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
             t.flash("Name enthält ungültige Zeichen");
+            return;
+        }
+        if new != orig && new.ends_with('.') {
+            t.flash("Ein Name darf nicht auf einen Punkt enden");
             return;
         }
         let from = t.path().join(&orig);
@@ -170,10 +219,24 @@ impl App {
         let cache = &mut self.cache;
         let pane = &mut self.panes[self.active_pane];
         let t = &mut pane.tabs[pane.active];
-        if p.is_dir() || crate::places::is_virtual(&p) {
+        // (Ordner, vorhanden). Im Netz nur kurz warten: Ein totes Laufwerk hielte sonst das Fenster an.
+        // Ohne Antwort gilt es als Ordner, der Tab meldet sich dann selbst.
+        let (ordner, da) = if crate::places::is_virtual(&p) {
+            (true, true)
+        } else if crate::places::netz(&p) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let q = p.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send((q.is_dir(), q.exists()));
+            });
+            rx.recv_timeout(std::time::Duration::from_millis(700)).unwrap_or((true, true))
+        } else {
+            (p.is_dir(), p.exists())
+        };
+        if ordner {
             t.go(p, cache, true);
             t.path_edit = None;
-        } else if p.exists() {
+        } else if da {
             t.path_edit = None;
             if self.picker.is_some() {
                 self.pick_file(p);

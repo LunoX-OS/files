@@ -821,6 +821,20 @@ pub fn on_action_bar(ctx: &egui::Context, p: egui::Pos2) -> bool {
 pub fn action_bar(ui: &mut Ui, tab: &Tab) -> Option<BarAct> {
     let show = !tab.sel.is_empty() && tab.rename.is_none() && tab.band.as_ref().is_none_or(|b| !b.active) && !ui.ctx().dragged_id().is_some();
     let id = ui.scope_id().with("aktionsleiste");
+    // Sonst trifft der zweite Klick eines Doppelklicks auf eine der unteren Zeilen die eben erschienene Leiste
+    let seit_id = id.with("seit");
+    let show = if show {
+        let jetzt = ui.input(|i| i.time);
+        let seit = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(seit_id, || jetzt));
+        let rest = ui.ctx().options(|o| o.input_options.max_double_click_delay) - (jetzt - seit);
+        if rest > 0.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(rest));
+        }
+        rest <= 0.0
+    } else {
+        ui.data_mut(|d| d.remove::<f64>(seit_id));
+        false
+    };
     let t = ui.ctx().animate_bool_with_time(id, show, crate::theme::dauer(ui.ctx(), 0.14));
     if !show || t <= 0.0 {
         return None;

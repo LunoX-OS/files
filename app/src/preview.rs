@@ -85,7 +85,8 @@ impl Preview {
                 self.stamp = modified;
                 self.info = Some(Info { size, modified, is_dir, ext: ext.clone() });
                 self.content = Content::Loading;
-                *self.slot.lock().unwrap() = None;
+                // Ein noch laufender alter Faden schreibt in sein altes Fach und überschreibt nichts Neues
+                self.slot = Default::default();
                 let slot = self.slot.clone();
                 let ctx = self.ctx.clone();
                 std::thread::spawn(move || {

@@ -456,12 +456,14 @@ fn bar_max(tab: &mut Tab, cx: &ListCtx) -> u64 {
 }
 
 fn rename_edit(ui: &mut Ui, tab: &mut Tab, acts: &mut Vec<Act>, rect: Rect, orig: &str) {
+    tab.rename_gezeichnet = true;
     let Some(ren) = tab.rename.as_mut() else { return };
     let id = ui.scope_id().with("rename_edit");
     let mut te = egui::TextEdit::singleline(&mut ren.text).id(id).desired_width(rect.width()).margin(vec2(4.0, 2.0));
     te = te.font(FontId::proportional(14.0));
     let out = te.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)));
     let resp = out.response;
+    let erstes_bild = ren.first;
     if ren.first {
         ren.first = false;
         resp.request_focus();
@@ -477,7 +479,8 @@ fn rename_edit(ui: &mut Ui, tab: &mut Tab, acts: &mut Vec<Act>, rect: Rect, orig
     let esc = ui.input(|i| i.key_pressed(Key::Escape));
     if esc {
         tab.rename = None;
-    } else if resp.lost_focus() {
+    // Ohne Fokus abschließen: Nach Tab-Wechsel oder Befehlsfeld meldet egui den Verlust nie
+    } else if resp.lost_focus() || (!erstes_bild && !resp.has_focus()) {
         let ren = tab.rename.take().unwrap();
         if ren.text != ren.orig && !ren.text.trim().is_empty() {
             acts.push(Act::CommitRename(ren.orig, ren.text));
@@ -545,7 +548,8 @@ fn details_header(ui: &mut Ui, tab: &mut Tab, cx: &mut ListCtx, fitted: [f32; 4]
                 Stroke::new(1.0, crate::theme::pal().line),
             );
         }
-        if gresp.dragged() {
+        // Ein bloßer Klick zählt auch als Ziehen und speicherte die gestauchte Breite
+        if gresp.dragged() && gresp.drag_delta().x != 0.0 {
             // von der angezeigten Breite aus, sonst reagiert eine gestauchte Spalte erst spät
             cx.widths[i] = (cw + gresp.drag_delta().x).clamp(50.0, 900.0);
         }
@@ -620,6 +624,7 @@ pub fn list_ui(ui: &mut Ui, tab: &mut Tab, cx: &mut ListCtx, acts: &mut Vec<Act>
     let bar_max = if details { bar_max(tab, cx) } else { 0 };
     let el = reveal_elapsed(ui, &dirp);
     let glass = crate::grund::an();
+    tab.rename_gezeichnet = false;
     let out = sa.show_rows(ui, line_h, nrows, |ui, range| {
         let vis = ui.visuals().clone();
         let first = range.start;
@@ -790,12 +795,20 @@ pub fn list_ui(ui: &mut Ui, tab: &mut Tab, cx: &mut ListCtx, acts: &mut Vec<Act>
     tab.viewport_h = out.inner_rect.height();
     reveal(ui, el, out.inner_rect, line_h, tab.scroll_off, nrows);
 
+    // Weggescrollt: Das Feld gibt es nicht mehr, sonst wirkten Entf und Tippen unbemerkt auf die Liste
+    if !tab.rename_gezeichnet && tab.rename.as_ref().is_some_and(|r| !r.first) {
+        if let Some(r) = tab.rename.take().filter(|r| r.text != r.orig && !r.text.trim().is_empty()) {
+            acts.push(Act::CommitRename(r.orig, r.text));
+        }
+    }
+
     // Leere Meldungen
     let body = out.inner_rect;
     if n == 0 {
         let (msg, col) = match tab.folder.status() {
             Status::Loading => ("Lade …".to_string(), ui.visuals().weak_text_color()),
             Status::Failed(m) => (format!("Ordner kann nicht gelesen werden: {m}"), crate::theme::danger()),
+            Status::TimedOut => ("Keine Antwort (Netzlaufwerk?)".to_string(), crate::theme::danger()),
             _ if !tab.filter.is_empty() => ("Keine Treffer".to_string(), ui.visuals().weak_text_color()),
             _ => ("Dieser Ordner ist leer".to_string(), ui.visuals().weak_text_color()),
         };

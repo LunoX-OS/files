@@ -30,7 +30,7 @@ impl App {
         }
         // Strg+V kommt bei reinen Dateien in der Zwischenablage nicht als egui-Ereignis an,
         // deshalb meldet die Fenster-Unterklasse die Taste selbst (Paket 6).
-        let paste_key = crate::shellhost::take_paste_key();
+        let paste_key = self.paste_key;
         self.search_keys(ctx);
         let sh = self.settings.show_hidden;
         let ctrl = Modifiers::COMMAND;
@@ -137,10 +137,11 @@ impl App {
         if copy {
             self.do_copy(ctx, false);
         }
-        if cut {
+        // Umschalt+Entf meldet egui als Ausschneiden
+        if cut && !ctx.input(|i| i.modifiers.shift) {
             self.do_copy(ctx, true);
         }
-        if paste || paste_key {
+        if (paste || paste_key) && !self.search.panes[self.active_pane].on {
             self.do_paste();
         }
         if undo {

@@ -179,10 +179,8 @@ fn parse(raw: &[u8]) -> RepoStatus {
     let mut parts = text.split('\0');
     let mut st = RepoStatus::default();
     while let Some(e) = parts.next() {
-        if e.len() < 3 {
-            continue;
-        }
-        let (xy, path) = e.split_at(3);
+        // Nie mitten in einem Zeichen teilen
+        let Some((xy, path)) = e.split_at_checked(3) else { continue };
         let xy = xy.as_bytes();
         if xy[0] == b'#' {
             // "## main...origin/main [ahead 1]"
@@ -191,7 +189,7 @@ fn parse(raw: &[u8]) -> RepoStatus {
             continue;
         }
         let (x, y) = (xy[0], xy[1]);
-        if x == b'R' || x == b'C' {
+        if [x, y].iter().any(|z| matches!(z, b'R' | b'C')) {
             // danach folgt der alte Name
             parts.next();
         }
@@ -220,6 +218,12 @@ mod tests {
         assert_eq!(g.marks(&o, 1, &[]).and_then(|m| m.frage), Some(o.clone()));
         assert!(lock(&g.st).repos.is_empty(), "git darf nicht angestoßen werden");
         let _ = std::fs::remove_dir_all(&o);
+    }
+
+    #[test]
+    fn krumme_zeilen_stuerzen_nicht_ab() {
+        let s = parse("ää\0 R neu.txt\0alt.txt\0?? b.txt\0".as_bytes());
+        assert_eq!(s.changes.len(), 2, "der alte Name zählt nicht als eigene Zeile");
     }
 
     #[test]

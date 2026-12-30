@@ -135,11 +135,22 @@ pub struct SearchOptions {
     pub show_hidden: bool,
     /// Nur unterhalb dieses Ordners.
     pub scope: Option<PathBuf>,
+    /// Bei mehr Treffern als `limit`: je Laufwerk die vordersten nach dieser Ordnung (`true` = absteigend),
+    /// sonst die ersten im Index.
+    pub order: Option<(Order, bool)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Order {
+    Name,
+    Modified,
+    /// Ordner zuerst, dann nach Größe.
+    Size,
 }
 
 impl Default for SearchOptions {
     fn default() -> Self {
-        SearchOptions { limit: 5_000, show_hidden: true, scope: None }
+        SearchOptions { limit: 5_000, show_hidden: true, scope: None, order: None }
     }
 }
 
@@ -269,7 +280,21 @@ impl Engine {
                 None => None,
             };
             let room = o.limit.saturating_sub(out.hits.len());
-            let h = run(ix, &q, &RunOptions { limit: room, show_hidden: o.show_hidden, scope, threads: 0 });
+            let limit = if o.order.is_some() { usize::MAX } else { room };
+            let mut h = run(ix, &q, &RunOptions { limit, show_hidden: o.show_hidden, scope, threads: 0 });
+            if let Some((order, desc)) = o.order {
+                if h.ids.len() > o.limit {
+                    h.ids.select_nth_unstable_by(o.limit, |&a, &b| {
+                        let c = match order {
+                            Order::Name => flink_core::natural_cmp(ix.name(a), ix.name(b)),
+                            Order::Modified => ix.mtime(a).cmp(&ix.mtime(b)),
+                            Order::Size => (!ix.is_dir(a), ix.size(a)).cmp(&(!ix.is_dir(b), ix.size(b))),
+                        };
+                        if desc { c.reverse() } else { c }
+                    });
+                    h.ids.truncate(o.limit);
+                }
+            }
             out.total += h.total;
             out.hits.extend(h.ids.iter().map(|&i| Hit {
                 path: ix.path(i),
@@ -648,5 +673,28 @@ mod tests {
         assert_eq!(ex.len(), 3);
         let ex = default_excludes(Path::new("D:\\"), Path::new("C:\\idx"));
         assert_eq!(ex.len(), 2, "Index liegt auf einem anderen Laufwerk");
+    }
+}
+
+#[cfg(test)]
+mod ordnung_tests {
+    use super::*;
+
+    #[test]
+    fn bei_zu_vielen_treffern_kommen_die_groessten() {
+        let t = std::env::temp_dir().join("lunox-test-ordnung");
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("daten")).unwrap();
+        for (n, len) in [("a.bin", 1), ("b.bin", 900), ("c.bin", 5)] {
+            std::fs::write(t.join("daten").join(n), vec![0u8; len]).unwrap();
+        }
+        let e = Engine::start(EngineOptions { live: false, save: false, ..EngineOptions::for_roots(vec![t.join("daten")], t.join("index")) });
+        let until = Instant::now() + Duration::from_secs(20);
+        while !e.is_ready() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let r = e.search("bin", &SearchOptions { limit: 1, order: Some((Order::Size, true)), ..Default::default() });
+        assert_eq!(r.hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["b.bin"]);
+        let _ = std::fs::remove_dir_all(&t);
     }
 }

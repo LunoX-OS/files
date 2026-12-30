@@ -38,6 +38,9 @@ pub fn recycle(paths: &[PathBuf]) -> bool {
     if paths.is_empty() {
         return true;
     }
+    if paths.iter().any(|p| flink_shell::fileop::heikel(p)) {
+        return false;
+    }
     let mut buf: Vec<u16> = Vec::new();
     for p in paths {
         buf.extend(wide(p.as_os_str()));

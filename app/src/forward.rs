@@ -11,7 +11,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Kann Flink dieses Ziel selbst anzeigen? (Ordner, Datei, Dieser PC, Netzwerk, Papierkorb, Netzwerkpfade)
 pub fn can_show(raw: &str) -> bool {
-    let t = raw.trim().trim_matches('"');
+    let t = &crate::places::sauber(raw);
     if t.is_empty() {
         return true;
     }
@@ -49,7 +49,7 @@ fn now_ms() -> u128 {
 /// Ziel an den Windows-Explorer geben. `false`, wenn es gerade erst weitergegeben wurde (Schleife:
 /// der Explorer hat es an Flink zurückgereicht) – dann soll Flink es selbst versuchen.
 pub fn to_explorer(raw: &str) -> bool {
-    let t = raw.trim().trim_matches('"');
+    let t = &crate::places::sauber(raw);
     if let Some(m) = marker() {
         if let Ok(s) = std::fs::read_to_string(&m) {
             if let Some((a, ms)) = s.split_once('\t') {

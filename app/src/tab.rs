@@ -79,6 +79,8 @@ pub struct Tab {
     pub band: Option<Band>,
     pub band_end_frame: Option<u64>,
     pub pending_rename: Option<String>,
+    /// Wurde das Umbenennen-Feld in diesem Bild gezeichnet?
+    pub rename_gezeichnet: bool,
     pub message: Option<(String, Instant)>,
     pub size_cache: (u64, u64, u64),
     /// Größter Eintrag der Ansicht (für die Größenbalken): (Stand, Bytes).
@@ -147,6 +149,7 @@ impl Tab {
             band: None,
             band_end_frame: None,
             pending_rename: None,
+            rename_gezeichnet: false,
             message: None,
             size_cache: (u64::MAX, 0, 0),
             bar_max: (u64::MAX, 0),
@@ -160,7 +163,9 @@ impl Tab {
 
     pub fn from_state(s: &TabState, cache: &mut FolderCache, waker: Waker) -> Option<Tab> {
         let p = PathBuf::from(&s.path);
-        if !p.is_dir() && !crate::places::is_virtual(&p) {
+        // Kein is_dir(): Ein weggefallenes Netzlaufwerk hielte den Start an, und der Tab ginge verloren.
+        // Gelesen wird im Hintergrund, der Tab zeigt dann selbst, wenn nichts antwortet.
+        if s.path.is_empty() {
             return None;
         }
         Some(Tab::open(p, sort_from(s.sort_key, s.descending), cache, waker))
@@ -212,6 +217,10 @@ impl Tab {
         self.filter.clear();
         self.local_query = None;
         self.rename = None;
+        self.pending_rename = None;
+        // Die alten Nummern zeigen sonst bis zum nächsten Bild in die neue, kürzere Liste
+        self.vis.clear();
+        self.pending_visible = None;
         self.band = None;
         self.vis_valid = false;
         self.want_offset = Some(0.0);
@@ -394,6 +403,10 @@ impl Tab {
         v
     }
 
+    pub fn antwortet_nicht(&self) -> bool {
+        self.virt.is_none() && matches!(self.folder.status(), flink_core::Status::TimedOut)
+    }
+
     pub fn flash(&mut self, msg: impl Into<String>) {
         self.message = Some((msg.into(), Instant::now()));
     }
@@ -446,5 +459,25 @@ mod tests {
         assert_eq!(t.sort, date);
         drop(t);
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod wechsel_tests {
+    use super::*;
+
+    #[test]
+    fn nach_dem_ordnerwechsel_bleiben_keine_alten_nummern() {
+        let mut cache = FolderCache::default();
+        let waker: Waker = std::sync::Arc::new(|| {});
+        let o = std::env::temp_dir().join("lunox-test-wechsel");
+        std::fs::create_dir_all(&o).unwrap();
+        let mut t = Tab::open(o.clone(), Default::default(), &mut cache, waker);
+        t.vis = vec![99];
+        t.focus = Some("x".into());
+        t.go(std::env::temp_dir(), &mut cache, true);
+        assert_eq!(t.focus_pos(false), None);
+        assert!(t.view(false).is_empty());
+        let _ = std::fs::remove_dir(&o);
     }
 }

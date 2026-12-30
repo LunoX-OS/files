@@ -5,6 +5,7 @@
 ; Auf Wunsch: Sperre (Name, an dem das Programm merkt, dass es schon laeuft, mehrere mit Komma), Meldet (Kennung vor „-bereit“ und „-setup“, wenn sie anders heisst), StartMit (Angabe, die bei jedem Start vorn steht), Autostart2 (zweiter Eintrag beim Start mit Windows), VorDemEntfernen (Angabe fuer das Programm),
 ;             Klassen (Schluessel unter HKCU\Software\Classes, mit | getrennt, die das Programm auf sich umstellen kann. Beim Entfernen geht weg, was dann noch auf die exe zeigt),
 ;             Helfer (Fensterklasse eines Teils, der als eigener Prozess aus derselben exe laeuft und das Programm ueberlebt), HelferName und HelferStart (Angabe, die ihn startet) gehoeren dazu,
+;             Karten (Ordner mit geladenen Strassenkarten. Beim Entfernen wird gefragt, ob sie mit weg sollen. Vorgabe: Nein),
 ;             Signieren (Name des Signierwerkzeugs), Probe (eigener Name, beruehrt das echte Programm nicht)
 
 #if Ver < EncodeVer(7, 0, 0)
@@ -90,6 +91,12 @@ de.StartetNicht=%1 ist installiert, zeigt aber kein Fenster.
 en.StartetNicht=%1 is installed but did not show a window.
 de.AltFehlt=Die neue Version von %1 startet nicht, und die vorherige ließ sich nicht zurücklegen. Sie liegt hier: %2
 en.AltFehlt=The new version of %1 does not start, and the previous one could not be put back. You can find it here: %2
+#ifdef Karten
+de.KartenWeg=Auf diesem PC liegen noch %1 MB Straßenkarten, die du mit %2 geladen hast:%n%3%n%nSollen sie auch gelöscht werden? Bei „Nein“ bleiben sie für später liegen.
+en.KartenWeg=This PC still has %1 MB of street maps that you downloaded with %2:%n%3%n%nDelete them as well? Choose “No” to keep them for later.
+de.KartenDa=Einige Straßenkarten ließen sich nicht löschen. Sie liegen hier: %1
+en.KartenDa=Some street maps could not be deleted. You can find them here: %1
+#endif
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; DestName: "{#Zeigt}.exe"; Flags: ignoreversion
@@ -459,6 +466,50 @@ begin
   if Weg then SHChangeNotify($08000000, 0, 0, 0);  // SHCNE_ASSOCCHANGED
 end;
 #endif
+#ifdef Karten
+// Alle Dateien dieser Art im Ordner, in MB
+function KartenMB(Ordner, Art: String): Integer;
+var
+  F: TFindRec;
+  Summe: Int64;
+begin
+  Summe := 0;
+  if FindFirst(Ordner + '\' + Art, F) then
+    try
+      repeat
+        if F.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then Summe := Summe + Int64(F.SizeHigh) * 4294967296 + F.SizeLow;
+      until not FindNext(F);
+    finally
+      FindClose(F);
+    end;
+  // Aufgerundet: Auch eine kleine soll auffallen
+  Result := (Summe + 1048575) div 1048576;
+end;
+// Nur die eigenen Dateien im eigenen Ordner. Hat jemand einen anderen gewaehlt, bleibt dort alles liegen.
+// Ohne Fenster (/SUPPRESSMSGBOXES) gilt Nein.
+procedure KartenFragen;
+var
+  Ordner: String;
+  MB: Integer;
+begin
+#ifdef Probe
+  // Nie an den echten Karten
+  Ordner := RemoveBackslashUnlessRoot(ExpandConstant('{param:KARTEN|}'));
+  if (Ordner = '') or (Pos('\lunox-pc', Lowercase(Ordner)) > 0) then Exit;
+#else
+  Ordner := ExpandConstant('{#Karten}');
+#endif
+  MB := KartenMB(Ordner, '*.pmtiles') + KartenMB(Ordner, '*.pmtiles.teil');
+  if MB = 0 then Exit;
+  if SuppressibleMsgBox(FmtMessage(CustomMessage('KartenWeg'), [IntToStr(MB), '{#Zeigt}', Ordner]), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then Exit;
+  DelTree(Ordner + '\*.pmtiles', False, True, False);
+  DelTree(Ordner + '\*.pmtiles.teil', False, True, False);
+  DelTree(Ordner + '\*.pmtiles.summe', False, True, False);
+  // Nur, wenn er jetzt leer ist
+  RemoveDir(Ordner);
+  if KartenMB(Ordner, '*.pmtiles') > 0 then SuppressibleMsgBox(FmtMessage(CustomMessage('KartenDa'), [Ordner]), mbInformation, MB_OK, IDOK);
+end;
+#endif
 // Erst nach der Rueckfrage: Wer dort abbricht, behaelt alles, wie es war
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 #if defined(VorDemEntfernen) && !defined(Probe)
@@ -479,5 +530,8 @@ begin
   end;
 #ifdef Klassen
   KlassenWeg;
+#endif
+#ifdef Karten
+  KartenFragen;
 #endif
 end;

@@ -15,7 +15,7 @@ pub mod sys;
 pub mod time;
 pub mod walk;
 
-pub use engine::{Engine, EngineOptions, Hit, Phase, SearchOptions, SearchResult, VolumeStatus};
+pub use engine::{Engine, EngineOptions, Hit, Order, Phase, SearchOptions, SearchResult, VolumeStatus};
 pub use index::Index;
 pub use query::{Query, RunOptions};
 pub use walk::{build, BuildOptions, Progress};

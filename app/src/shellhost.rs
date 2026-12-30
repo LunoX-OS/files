@@ -192,6 +192,14 @@ pub fn request(r: Request) -> bool {
     unsafe { PostMessageW(Some(h), MSG_RUN.load(Ordering::Relaxed), WPARAM(0), LPARAM(0)).is_ok() }
 }
 
+/// Läuft gerade ein Menübefehl oder Ziehen? Für jeden Faden lesbar, anders als `busy()`.
+static IN_ARBEIT: AtomicBool = AtomicBool::new(false);
+
+/// Kopiert oder verschiebt Windows noch im Auftrag dieses Fensters (Ablegen, "Einfügen" im Windows-Menü)?
+pub fn shell_arbeitet() -> bool {
+    IN_ARBEIT.load(Ordering::Relaxed) || dnd::legt_ab()
+}
+
 pub fn busy() -> bool {
     BUSY.get() || PENDING.with(|p| p.borrow().is_some())
 }
@@ -454,6 +462,7 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 fn run_pending(hwnd: HWND) {
     let Some(req) = PENDING.with(|p| p.borrow_mut().take()) else { return };
     BUSY.set(true);
+    IN_ARBEIT.store(true, Ordering::Relaxed);
     let out = match req {
         Request::Menu(m) => run_menu(hwnd, m),
         Request::Verb { pane, pidls, verb } => match ctxmenu::invoke_verb(hwnd, &Target::Items(&pidls), verb) {
@@ -474,6 +483,7 @@ fn run_pending(hwnd: HWND) {
         }
     };
     BUSY.set(false);
+    IN_ARBEIT.store(false, Ordering::Relaxed);
     POS_STALE.set(true);
     RESULTS.with(|r| r.borrow_mut().push(out));
     repaint();
@@ -495,6 +505,7 @@ fn run_menu(hwnd: HWND, m: MenuReq) -> Outcome {
         dir: m.dir.as_deref(),
         ctrl: m.ctrl,
         shift,
+        umbenennen: !matches!(m.kind, MenuKind::Side { .. }),
     };
     let intercept = |v: &str| m.intercept.iter().any(|x| x.eq_ignore_ascii_case(v));
     match ctxmenu::show(&target, &m.own, &m.fallback, &opt, &intercept) {

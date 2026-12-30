@@ -455,13 +455,16 @@ pub fn uninstall() -> Result<(), String> {
     if crate::tray::secondary_running() {
         return Err(concat!("Bitte zuerst alle zusätzlichen ", flink_core::app_name!(), "-Fenster schließen.").into());
     }
+    // Zuerst beenden: Kopiert es noch, wird gar nichts geändert
+    if !crate::tray::quit_running(8000) {
+        return Err(concat!(flink_core::app_name!(), " ist noch beschäftigt.").into());
+    }
     if let Some(t) = Target::user() {
         for sw in [Switch::Folders, Switch::WinE] {
             set(&t, sw, false, &installed_exe().unwrap_or_else(|| PathBuf::from(flink_core::name::EXE)))?;
         }
     }
     reg::delete_value(RUN_KEY, RUN_VALUE);
-    crate::tray::quit_running(8000);
     if let Some(l) = start_menu_link() {
         let _ = std::fs::remove_file(l);
     }

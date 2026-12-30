@@ -449,6 +449,28 @@ mod tests {
     }
 }
 
+/// Liegt der Pfad im Netz? Fragt nur Windows nach der Art des Laufwerks, nicht das Laufwerk selbst.
+pub fn netz(p: &std::path::Path) -> bool {
+    let s = p.to_string_lossy();
+    if s.starts_with(r"\\") {
+        return true;
+    }
+    let Some(wurzel) = s.get(..2).filter(|k| k.ends_with(':')) else { return false };
+    let w: Vec<u16> = format!("{wurzel}\\").encode_utf16().chain([0]).collect();
+    const DRIVE_REMOTE: u32 = 4;
+    unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(w.as_ptr())) == DRIVE_REMOTE }
+}
+
+/// Ein Pfad von außen ohne Anführungszeichen. Aus `"C:\"` macht die Befehlszeile `C:"`: Ein Laufwerk braucht seinen Schrägstrich.
+pub fn sauber(raw: &str) -> String {
+    let t = raw.trim().trim_matches('"');
+    if t.len() == 2 && t.ends_with(':') {
+        format!("{t}\\")
+    } else {
+        t.to_string()
+    }
+}
+
 /// Eingabe in der Pfadleiste: Namen virtueller Orte, "::{…}" und "shell:…" (Paket 6).
 pub fn resolve_typed(raw: &str) -> Option<PathBuf> {
     let low = raw.trim().to_lowercase();
@@ -464,4 +486,14 @@ pub fn resolve_typed(raw: &str) -> Option<PathBuf> {
         _ => return None,
     };
     Some(PathBuf::from(p))
+}
+
+#[cfg(test)]
+mod pfad_tests {
+    #[test]
+    fn laufwerk_behaelt_seinen_schraegstrich() {
+        for (roh, soll) in [(r#"C:""#, r"C:\"), (r"D:", r"D:\"), (r#""C:\Ordner""#, r"C:\Ordner"), (r"C:\", r"C:\"), ("", "")] {
+            assert_eq!(super::sauber(roh), soll, "{roh}");
+        }
+    }
 }

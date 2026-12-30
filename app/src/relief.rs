@@ -434,7 +434,7 @@ pub fn regler(ui: &mut egui::Ui, name: &str, wert: &mut f32, vorgabe: f32) -> eg
     let alt = *wert;
     if resp.double_clicked() {
         *wert = vorgabe;
-    } else if let Some(q) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+    } else if let Some(q) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on() || resp.clicked()) {
         *wert = ((q.x - bahn.left()) / bahn.width() * 100.0).clamp(0.0, 100.0).round();
     }
     if resp.has_focus() {

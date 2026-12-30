@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadIconW, LoadImageW,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SetForegroundWindow, SetMenuDefaultItem,
     ShowWindow, TrackPopupMenu, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING,
-    SMTO_ABORTIFHUNG, SM_CXSMICON, SM_CYSMICON, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_NONOTIFY,
+    SMTO_ABORTIFHUNG, SM_CXSMICON, SM_CYSMICON, SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_NONOTIFY,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOWPOS, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA,
     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_TOOLWINDOW,
     WS_POPUP, CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT,
@@ -264,6 +264,8 @@ fn repaint() {
 
 /// Hauptfenster zeigen und nach vorne holen.
 pub fn show_main() {
+    // Wer das Fenster wieder öffnet, will es behalten
+    BEENDEN_OFFEN.store(false, Ordering::Relaxed);
     START_HIDDEN.store(false, Ordering::Relaxed);
     if let Some(h) = main_hwnd() {
         unsafe {
@@ -283,6 +285,19 @@ pub fn main_visible() -> bool {
     main_hwnd().is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() })
 }
 
+/// Versteckt oder minimiert.
+pub fn fenster_weg() -> bool {
+    !main_visible() || main_hwnd().is_some_and(|h| unsafe { IsIconic(h).as_bool() })
+}
+
+fn minimize_main() {
+    if let Some(h) = main_hwnd() {
+        unsafe {
+            let _ = ShowWindow(h, SW_MINIMIZE);
+        }
+    }
+}
+
 pub fn hide_main() {
     if let Some(h) = main_hwnd() {
         unsafe {
@@ -293,9 +308,37 @@ pub fn hide_main() {
     repaint();
 }
 
+/// "Beenden" oder Schließen, während noch Aufträge laufen: wird nach dem letzten nachgeholt.
+pub static BEENDEN_OFFEN: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, PartialEq)]
+enum Schliessen {
+    Verstecken,
+    SpaeterBeenden,
+    Durchlassen,
+}
+
+fn beim_schliessen(tray: bool, arbeitet: bool) -> Schliessen {
+    match (tray, arbeitet) {
+        (true, _) => Schliessen::Verstecken,
+        (false, true) => Schliessen::SpaeterBeenden,
+        (false, false) => Schliessen::Durchlassen,
+    }
+}
+
 /// "Beenden": Schließen durchlassen. Falls eframe bei verstecktem Fenster nicht mehr dazu kommt,
 /// endet der Prozess nach 3 s von selbst (Einstellungen sind beim Verstecken schon gespeichert).
 pub fn quit() {
+    // Sonst bräche das Ende ein laufendes Kopieren oder Verschieben mittendrin ab
+    if crate::shellui::jobs_running() {
+        BEENDEN_OFFEN.store(true, Ordering::Relaxed);
+        if TRAY_MODE.load(Ordering::Relaxed) {
+            hide_main();
+        } else {
+            minimize_main();
+        }
+        return;
+    }
     QUIT.store(true, Ordering::Relaxed);
     remove_icon();
     if let Some(h) = main_hwnd() {
@@ -313,10 +356,18 @@ pub fn quit() {
 /// Vom Fenster-Unterklassen-Verfahren (shellhost) zuerst aufgerufen.
 pub fn main_hook(msg: u32, lp: LPARAM) -> Option<LRESULT> {
     match msg {
-        WM_CLOSE if TRAY_MODE.load(Ordering::Relaxed) && !QUIT.load(Ordering::Relaxed) => {
-            hide_main();
-            Some(LRESULT(0))
-        }
+        WM_CLOSE if !QUIT.load(Ordering::Relaxed) => match beim_schliessen(TRAY_MODE.load(Ordering::Relaxed), crate::shellui::jobs_running()) {
+            Schliessen::Durchlassen => None,
+            Schliessen::SpaeterBeenden => {
+                BEENDEN_OFFEN.store(true, Ordering::Relaxed);
+                minimize_main();
+                Some(LRESULT(0))
+            }
+            Schliessen::Verstecken => {
+                hide_main();
+                Some(LRESULT(0))
+            }
+        },
         WM_WINDOWPOSCHANGING if START_HIDDEN.load(Ordering::Relaxed) => {
             // Start im Hintergrund: eframe zeigt das Fenster nach dem ersten Bild. Das Zeigen hier
             // abfangen; Windows setzt den Sichtbar-Stil trotzdem, den nimmt WM_WINDOWPOSCHANGED zurück.
@@ -619,6 +670,10 @@ unsafe extern "system" fn ipc_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) });
             if text == "quit" {
+                // Setup und Entfernen bekommen ein Nein statt eines späteren Endes
+                if crate::shellui::jobs_running() {
+                    return LRESULT(0);
+                }
                 quit();
                 return LRESULT(1);
             }
@@ -729,5 +784,16 @@ mod tests {
         assert_eq!(calls, 2);
         assert!(!filter_e(&held, WM_SYSKEYDOWN, || false));
         assert!(!filter_e(&held, WM_SYSKEYUP, || unreachable!()));
+    }
+}
+
+#[cfg(test)]
+mod schliess_tests {
+    use super::{beim_schliessen, Schliessen};
+    #[test]
+    fn auftraege_halten_das_ende_auf() {
+        assert_eq!(beim_schliessen(true, true), Schliessen::Verstecken);
+        assert_eq!(beim_schliessen(false, true), Schliessen::SpaeterBeenden);
+        assert_eq!(beim_schliessen(false, false), Schliessen::Durchlassen);
     }
 }

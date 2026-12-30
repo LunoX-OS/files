@@ -171,10 +171,8 @@ impl App {
         let q = query.trim();
         // Getippter Pfad: direkt hin
         if q.len() > 2 && (q.contains(":\\") || q.starts_with("\\\\")) {
-            let p = PathBuf::from(q);
-            if p.is_dir() {
-                items.insert(0, Item { label: q.into(), hint: "Pfad öffnen".into(), glyph: Glyph::Folder, act: Act::Go(p), group: 0 });
-            }
+            // Ungeprüft anbieten: is_dir() hielte bei einem Netzpfad in jedem Bild das Fenster an
+            items.insert(0, Item { label: q.into(), hint: "Pfad öffnen".into(), glyph: Glyph::Folder, act: Act::Go(PathBuf::from(q)), group: 0 });
         } else if !q.is_empty() {
             items.push(Item { label: format!("Überall suchen nach „{q}“"), hint: "alle Laufwerke".into(), glyph: Glyph::Search, act: Act::SearchAll(q.into()), group: 9 });
         }

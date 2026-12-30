@@ -19,7 +19,9 @@ pub enum Undo {
 /// Für Windows: ab rund 260 Zeichen braucht der Pfad die Vorsilbe `\\?\`.
 fn lang(p: &Path) -> Vec<u16> {
     let s = p.to_string_lossy();
-    let mit = if s.len() < 240 || s.starts_with(r"\\?\") {
+    let voll = s.get(1..3) == Some(":\\") || s.starts_with(r"\\");
+    let noetig = s.len() >= 240 || flink_shell::fileop::heikel(p);
+    let mit = if !noetig || !voll || s.starts_with(r"\\?\") {
         None
     } else if let Some(netz) = s.strip_prefix(r"\\") {
         Some(format!(r"\\?\UNC\{netz}"))
@@ -44,6 +46,35 @@ pub fn rename_frei(from: &Path, to: &Path) -> Result<(), String> {
             e.message()
         }
     })
+}
+
+pub fn anderes_laufwerk(a: &Path, b: &Path) -> bool {
+    let kopf = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
+    kopf(a) != kopf(b)
+}
+
+type Paare = Vec<(PathBuf, PathBuf)>;
+
+/// (vorher, jetzt) nach altem Ordner gruppiert. Zweitens, was wartet, weil der alte Platz belegt ist.
+/// Drittens die Zahl derer, die inzwischen anders heißen und deshalb nie zurück können.
+pub fn rueckweg(pairs: Paare) -> (Vec<(PathBuf, Paare)>, Paare, usize) {
+    let mut gruppen: Vec<(PathBuf, Paare)> = Vec::new();
+    let mut liegen = Vec::new();
+    let mut umbenannt = 0;
+    for (alt, jetzt) in pairs {
+        match alt.parent() {
+            _ if alt.file_name() != jetzt.file_name() => umbenannt += 1,
+            Some(o) if alt.symlink_metadata().is_err() => {
+                let o = o.to_path_buf();
+                match gruppen.iter_mut().find(|g| g.0 == o) {
+                    Some(g) => g.1.push((alt, jetzt)),
+                    None => gruppen.push((o, vec![(alt, jetzt)])),
+                }
+            }
+            _ => liegen.push((alt, jetzt)),
+        }
+    }
+    (gruppen, liegen, umbenannt)
 }
 
 /// Macht einen Eintrag rückgängig. Kopien landen im Papierkorb. `moved(von, nach)` meldet jeden bewegten
@@ -106,5 +137,26 @@ mod tests {
         assert!(tief.join("neu.txt").exists());
         assert_eq!(std::fs::read_dir(&o).unwrap().flatten().filter(|e| e.file_name() == "A.txt").count(), 1);
         let _ = std::fs::remove_dir_all(&o);
+    }
+}
+
+#[cfg(test)]
+mod rueckweg_tests {
+    use super::{anderes_laufwerk, rueckweg};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn belegt_wartet_umbenannt_entfaellt() {
+        assert!(anderes_laufwerk(Path::new(r"C:\a"), Path::new(r"D:\a")));
+        assert!(!anderes_laufwerk(Path::new(r"c:\a"), Path::new(r"C:\b\a")));
+        let p = |s: &str| PathBuf::from(s);
+        let belegt = std::env::temp_dir();
+        let (gruppen, liegen, umbenannt) = rueckweg(vec![
+            (p(r"Q:\gibtesnicht\a"), p(r"D:\a")),
+            (p(r"Q:\gibtesnicht\b"), p(r"D:\b")),
+            (p(r"Q:\gibtesnicht\c"), p(r"D:\c (2)")),
+            (belegt.clone(), p(r"D:\").join(belegt.file_name().unwrap())),
+        ]);
+        assert_eq!((gruppen.len(), gruppen[0].1.len(), liegen.len(), umbenannt), (1, 2, 1, 1));
     }
 }

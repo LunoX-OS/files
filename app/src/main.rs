@@ -99,6 +99,8 @@ pub struct App {
     /// Innengröße in Bildpunkten, auf die das Fenster beim Start verkleinert wurde, und Bildpunkte je Punkt.
     eingepasst: Option<[f32; 2]>,
     punkt: f32,
+    /// Strg+V in diesem Bild (von der Fenster-Unterklasse gemeldet).
+    pub paste_key: bool,
     pane_rects: [egui::Rect; 2],
     pub icons: icons::Icons,
     pub sizes: dirsize::DirSizes,
@@ -221,6 +223,11 @@ fn home_dir() -> PathBuf {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, settings: Settings, secondary: bool, picker: Option<picker::Picker>, after: Option<u32>) -> App {
         let ctx = cc.egui_ctx.clone();
+        // Sonst verpufft ein Klick, wenn die Taste länger als 0,8 s unten war oder die Maus dabei etwas rutscht
+        ctx.options_mut(|o| {
+            o.input_options.max_click_duration = f64::INFINITY;
+            o.input_options.max_click_dist = 12.0;
+        });
         setup_fonts(&ctx);
         theme::set_look(settings.look);
         let shared = look::Stand::laden();
@@ -373,6 +380,7 @@ impl App {
             window_rect: None,
             eingepasst,
             punkt: 1.0,
+            paste_key: false,
             pane_rects: [egui::Rect::NOTHING; 2],
             icons: icons::Icons::new(&ctx),
             sizes: dirsize::DirSizes::new(waker.clone()),
@@ -716,8 +724,7 @@ impl App {
         s.active_tabs = self.panes.iter().map(|p| p.active).collect();
         s.split = self.panes.len() > 1;
         // Eine nur für diesen Bildschirm verkleinerte Größe ersetzt die gemerkte nicht
-        let eingepasst = |r: &egui::Rect| self.eingepasst.is_some_and(|[b, h]| (r.width() * self.punkt - b).abs() < 3.0 && (r.height() * self.punkt - h).abs() < 3.0);
-        if let Some(r) = self.window_rect.filter(|r| !eingepasst(r)) {
+        if let Some(r) = self.window_rect.filter(|r| titlebar::merken([r.width() * self.punkt, r.height() * self.punkt], self.eingepasst)) {
             s.window_size = [r.width(), r.height()];
         }
         let json = serde_json::to_string(&self.settings).unwrap_or_default();
@@ -746,7 +753,7 @@ impl App {
                 }
             }
             tray::Cmd::Open(raw) => {
-                let raw = raw.trim().trim_matches('"').to_string();
+                let raw = places::sauber(&raw);
                 let p = places::resolve_typed(&raw).unwrap_or_else(|| PathBuf::from(&raw));
                 let ap = self.active_pane;
                 if p.is_dir() || places::is_virtual(&p) {
@@ -948,8 +955,12 @@ impl App {
 
     pub fn toggle_split(&mut self) {
         if self.panes.len() > 1 {
+            // Strg+Umschalt+T holt sie zurück
+            self.closed.extend(self.panes[1].tabs.iter().map(|t| t.state()));
+            self.closed.drain(..self.closed.len().saturating_sub(20));
             self.panes.truncate(1);
             self.active_pane = 0;
+            self.jobs_nach_links();
         } else {
             let (path, sort) = {
                 let t = self.tab();
@@ -968,6 +979,7 @@ impl App {
         let mut virt_acts = Vec::new();
         let mut filter_enter = false;
         let mut bar_act = None;
+        let mut abbrechen = false;
         {
             let App { panes, settings, focus_filter, active_pane, icons, sizes, search, job_progress, git, cut_set, colors, color_pick, new_watch, .. } = self;
             let show_hidden = settings.show_hidden;
@@ -1060,10 +1072,10 @@ impl App {
             if let Some(r) = foot {
                 let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("status", p)).max_rect(r));
                 ui.set_clip_rect(r);
-                status_bar(&mut ui, tab, show_hidden, sizes, marks.as_ref(), &mut settings.git_ja);
+                status_bar(&mut ui, tab, show_hidden, sizes, marks.as_ref(), &mut settings.git_ja, progress.is_some().then_some(&mut abbrechen));
             } else {
                 egui::Panel::bottom(("status", p)).show_separator_line(true).show(ui, |ui| {
-                    status_bar(ui, tab, show_hidden, sizes, marks.as_ref(), &mut settings.git_ja);
+                    status_bar(ui, tab, show_hidden, sizes, marks.as_ref(), &mut settings.git_ja, progress.is_some().then_some(&mut abbrechen));
                 });
             }
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
@@ -1082,6 +1094,9 @@ impl App {
             }
         }
         self.apply_list_acts(p, list_acts, ctx);
+        if abbrechen {
+            self.cancel_jobs(p);
+        }
         if let Some(a) = bar_act {
             self.active_pane = p;
             match a {
@@ -1145,7 +1160,7 @@ impl App {
     }
 }
 
-fn status_bar(ui: &mut egui::Ui, tab: &mut Tab, show_hidden: bool, sizes: &dirsize::DirSizes, git: Option<&gitstat::DirMarks>, git_ja: &mut Vec<String>) {
+fn status_bar(ui: &mut egui::Ui, tab: &mut Tab, show_hidden: bool, sizes: &dirsize::DirSizes, git: Option<&gitstat::DirMarks>, git_ja: &mut Vec<String>, abbrechen: Option<&mut bool>) {
     ui.add_space(3.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
@@ -1235,6 +1250,9 @@ fn status_bar(ui: &mut egui::Ui, tab: &mut Tab, show_hidden: bool, sizes: &dirsi
             theme::chip(ui, &format!("{} ausgewählt  ·  {}{more}", tab.sel.len(), view::fmt_bytes_long(size & !(1 << 63))), Some(theme::Glyph::Check), theme::accent_text());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(a) = abbrechen {
+                *a |= ui.small_button("Abbrechen").clicked();
+            }
             if let Some((m, at)) = &tab.message {
                 if at.elapsed() < Duration::from_secs(5) {
                     ui.label(egui::RichText::new(m).color(crate::theme::accent_text()));
@@ -1275,6 +1293,7 @@ impl eframe::App for App {
         self.version_frame(&ctx);
         self.neu_frame(&ctx);
         self.punkt = ctx.pixels_per_point();
+        self.paste_key = shellhost::take_paste_key();
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F11)) {
             titlebar::vollbild(&ctx, !titlebar::ist_vollbild());
         }
@@ -1636,6 +1655,18 @@ impl eframe::App for App {
         for c in tray::take_inbox() {
             self.run_cmd(c);
         }
+        // Versteckt oder minimiert zeichnet niemand: Aufträge hier zu Ende führen, dann das vorgemerkte Beenden nachholen
+        let finger = _ctx.input(|i| i.any_touches());
+        _ctx.options_mut(|o| o.input_options.max_click_duration = if finger { 0.8 } else { f64::INFINITY });
+        self.poll_jobs(_ctx);
+        if !shellui::jobs_running() && tray::BEENDEN_OFFEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            if tray::fenster_weg() {
+                // Beim Verstecken wurde vor dem Ende der Aufträge gespeichert, etwa ohne die mitgezogenen Ordnerfarben
+                self.shared.sichern();
+                self.save_settings(true);
+                tray::quit();
+            }
+        }
         // Lunox OS soll das Programm auch kennen und einstellen können, wenn nur das Symbol läuft
         if let Some(w) = look::wuensche() {
             self.take_wishes(&w);
@@ -1684,7 +1715,7 @@ fn parse_args() -> Args {
             }
             "--suche" => cmd = it.next().map(tray::Cmd::Search),
             _ if a.starts_with("--") => {}
-            _ if cmd.is_none() => cmd = Some(tray::Cmd::Open(a)),
+            _ if cmd.is_none() => cmd = Some(tray::Cmd::Open(places::sauber(&a))),
             _ => {}
         }
     }
@@ -1832,6 +1863,8 @@ fn main() -> eframe::Result {
         .with_title(flink_core::name::APP)
         .with_drag_and_drop(false)
         .with_inner_size(settings.window_size.map(|v| v * zoom))
+        // Begrenzt wird nur in titlebar::einpassen, sonst bliebe unbemerkt, dass die gemerkte Größe nicht passt
+        .with_clamp_size_to_monitor_size(false)
         .with_min_inner_size([760.0, 420.0]);
     if let Some(p) = settings.window_pos {
         vp = vp.with_position(p.map(|v| v * zoom));

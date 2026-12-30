@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
     FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
     IShellItem, SHCreateItemFromParsingName, FILEOPERATION_FLAGS, FOFX_RECYCLEONDELETE,
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION,
-    FOF_SILENT, SIGDN_FILESYSPATH,
+    FOF_SILENT, FOF_WANTNUKEWARNING, SIGDN_FILESYSPATH,
 };
 
 /// Art der Operation.
@@ -76,6 +76,8 @@ pub struct Outcome {
     /// Quelle → von Windows gemeldetes Ziel, für Rückgängig bei Copy/Move. Nur was sich gefahrlos
     /// zurücknehmen lässt: Zusammengeführte Ordner und überschriebene Kopien fehlen.
     pub pairs: Vec<(PathBuf, PathBuf)>,
+    /// Mindestens ein Eintrag ist nicht im Papierkorb gelandet, sondern ganz weg.
+    pub endgueltig: bool,
 }
 
 /// Steuerung und Fortschritt eines laufenden Auftrags (zwischen App und Hintergrund-Thread geteilt).
@@ -134,6 +136,7 @@ impl Control {
 struct Sink {
     ctrl: Arc<Control>,
     done: Done,
+    endgueltig: Arc<AtomicBool>,
 }
 
 /// (Quelle, neuer Eintrag), wie Windows sie nach jedem Kopieren oder Verschieben meldet.
@@ -206,7 +209,12 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PreDeleteItem(&self, _f: u32, _i: Ref<IShellItem>) -> Result<()> {
         self.ctrl.gate()
     }
-    fn PostDeleteItem(&self, _f: u32, _i: Ref<IShellItem>, _hr: HRESULT, _new: Ref<IShellItem>) -> Result<()> {
+    fn PostDeleteItem(&self, _f: u32, item: Ref<IShellItem>, hr: HRESULT, new: Ref<IShellItem>) -> Result<()> {
+        // Im Papierkorb gibt es einen neuen Eintrag. Ohne ihn zählt nur, was wirklich fort ist
+        // (nach "Nein" meldet Windows unter Umständen auch Erfolg).
+        if hr.is_ok() && new.ok().is_err() && item.ok().ok().and_then(item_path).is_some_and(|p| p.symlink_metadata().is_err()) {
+            self.endgueltig.store(true, Ordering::Relaxed);
+        }
         Ok(())
     }
     fn PreNewItem(&self, _f: u32, _d: Ref<IShellItem>, _n: &PCWSTR) -> Result<()> {
@@ -250,13 +258,21 @@ pub fn run_blocking(job: &Job, ctrl: &Arc<Control>) -> Result<Outcome> {
     result
 }
 
+/// Endet ein Teil des Pfads auf Punkt oder Leerzeichen? Windows schneidet das ab und träfe die Nachbardatei.
+pub fn heikel(p: &std::path::Path) -> bool {
+    p.to_string_lossy().split(['\\', '/']).any(|t| t.ends_with([' ', '.']) && t != "." && t != "..")
+}
+
 fn run_inner(job: &Job, ctrl: &Arc<Control>) -> Result<Outcome> {
     if job.sources.is_empty() {
         return Ok(Outcome::default());
     }
+    if job.sources.iter().chain(job.dest.iter()).any(|p| heikel(p)) {
+        return Err(windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG, "Ein Name endet auf Punkt oder Leerzeichen. Bitte erst umbenennen."));
+    }
     let mut flags = FOF_NOCONFIRMMKDIR | FOF_SILENT; // eigener Fortschritt in der App
     match job.kind {
-        Kind::Recycle => flags |= FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE,
+        Kind::Recycle => flags |= FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING,
         Kind::DeletePermanent => flags |= FOF_NOCONFIRMATION,
         Kind::Copy | Kind::Move => flags |= FOF_ALLOWUNDO,
     }
@@ -282,7 +298,8 @@ fn run_inner(job: &Job, ctrl: &Arc<Control>) -> Result<Outcome> {
             .flat_map(|d| job.sources.iter().filter_map(move |s| s.file_name().map(|n| d.join(n))))
             .filter(|p| p.symlink_metadata().is_ok())
             .collect();
-        let sink: IFileOperationProgressSink = Sink { ctrl: ctrl.clone(), done: done.clone() }.into();
+        let endgueltig = Arc::new(AtomicBool::new(false));
+        let sink: IFileOperationProgressSink = Sink { ctrl: ctrl.clone(), done: done.clone(), endgueltig: endgueltig.clone() }.into();
         let cookie = op.Advise(&sink)?;
 
         let dest_item = match job.kind {
@@ -308,9 +325,10 @@ fn run_inner(job: &Job, ctrl: &Arc<Control>) -> Result<Outcome> {
         let aborted = ctrl.is_cancelled() || op.GetAnyOperationsAborted().map(|b| b.as_bool()).unwrap_or(false);
         let _ = op.Unadvise(cookie);
         let pairs = ruecknehmbar(job.kind, &quellen, &vorher, std::mem::take(&mut *done.lock().unwrap()));
+        let endgueltig = endgueltig.load(Ordering::Relaxed);
         match res {
-            Ok(()) => Ok(Outcome { aborted, pairs }),
-            Err(_) if aborted => Ok(Outcome { aborted: true, pairs }),
+            Ok(()) => Ok(Outcome { aborted, pairs, endgueltig }),
+            Err(_) if aborted => Ok(Outcome { aborted: true, pairs, endgueltig }),
             Err(e) => Err(e),
         }
     }
@@ -361,6 +379,15 @@ mod tests {
     }
 
     #[test]
+    fn ohne_papierkorb_wird_es_gemeldet() {
+        let (von, _) = ordner("endgueltig");
+        std::fs::write(von.join("a.txt"), "x").unwrap();
+        let out = run_blocking(&Job::delete_permanent(vec![von.join("a.txt")]).quiet(), &Arc::default()).unwrap();
+        assert!(out.endgueltig);
+        let _ = std::fs::remove_dir_all(von.parent().unwrap());
+    }
+
+    #[test]
     fn beide_behalten_meldet_das_echte_ziel() {
         let (von, nach) = ordner("beide");
         std::fs::write(von.join("a.txt"), "neu").unwrap();
@@ -404,5 +431,19 @@ mod tests {
         // Verschieben: die ersetzte Datei darf zurueck, der zusammengefuehrte Ordner nicht
         assert_eq!(ruecknehmbar(Kind::Move, &q, &vorher, done), vec![(datei_q, nach.join("x.txt"))]);
         let _ = std::fs::remove_dir_all(von.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod heikel_tests {
+    use std::path::Path;
+    #[test]
+    fn punkt_und_leerzeichen_am_ende() {
+        for p in [r"C:\a\b.", r"C:\a \b", r"C:\a\b "] {
+            assert!(super::heikel(Path::new(p)), "{p}");
+        }
+        for p in [r"C:\a\.git", r"C:\a b\c.txt", r"C:\"] {
+            assert!(!super::heikel(Path::new(p)), "{p}");
+        }
     }
 }

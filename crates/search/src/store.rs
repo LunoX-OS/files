@@ -154,7 +154,7 @@ pub fn load(path: &Path) -> io::Result<Index> {
             && names.is_char_boundary(nd.name_off as usize)
             && names.is_char_boundary(nd.name_off as usize + nd.name_len as usize)
             && (nd.key_off as usize + nd.key_len as usize) < keys.len()
-            && (i == 0 || nd.parent == crate::index::NONE || (nd.parent as usize) < n)
+            && (nd.parent == crate::index::NONE || (nd.parent as usize) < i)
     }) && nodes.windows(2).all(|w| w[0].key_off < w[1].key_off)
         && extra.iter().all(|(d, v)| (*d as usize) < n && v.iter().all(|&k| (k as usize) < n));
     if !ok {
@@ -193,6 +193,13 @@ mod tests {
         // Kaputte und abgeschnittene Dateien werden abgelehnt.
         let bytes = std::fs::read(&p).unwrap();
         std::fs::write(&p, &bytes[..bytes.len() - 3]).unwrap();
+        assert!(load(&p).is_err());
+        // Ein Kreis bei den Eltern würde die Suche nie enden lassen
+        let mut kreis = Index::new(Path::new("D:\\"));
+        kreis.append_listing(0, &l);
+        kreis.nodes[1].parent = 2;
+        kreis.nodes[2].parent = 1;
+        save(&kreis, &p).unwrap();
         assert!(load(&p).is_err());
         std::fs::write(&p, b"FLINKIDX\x09\x00\x00\x00").unwrap();
         assert!(load(&p).is_err());
