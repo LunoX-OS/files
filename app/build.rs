@@ -31,7 +31,7 @@ fn main() {
     }
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let ico = format!("{dir}\\res\\lunox-files.ico").replace('\\', "\\\\");
-    let v = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let v = format!("{a}.{b}.{c}.{e}");
     let rc = format!(
         r#"1 ICON "{ico}"
 1 VERSIONINFO

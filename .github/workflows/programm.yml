@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 28.12.2026
         with:
-          toolchain: stable
+          toolchain: 1.101.0 # fest, damit jeder Bau dem geprüften entspricht
       - name: Lizenzliste erneuern
         run: python .github/lizenzliste.py flink "Lunox Files" app/res/lizenzen/pakete.txt
       - name: Programm bauen
@@ -61,7 +61,7 @@ jobs:
           $s = Start-Process "aus\Lunox-Files-Setup.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=setup.log" -PassThru
           $null = $s.Handle
           # Zeigt das Programm eine Meldung, wartet das Setup, bis sie jemand schließt. Dann sieht man sie auf dem Bild.
-          $fertig = $s.WaitForExit(180000)
+          $fertig = $s.WaitForExit(300000)
           Start-Sleep 10
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $f = [System.Windows.Forms.SystemInformation]::VirtualScreen

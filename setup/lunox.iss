@@ -324,9 +324,9 @@ begin
     N := 0;
     repeat
       Result := WaitForSingleObject(E, 200) = EINGETRETEN;
-      // Solange jemand den Grund liest, laeuft die Zeit nicht
+      // Bis zu 180 Sekunden: Zwei Kerne ohne Grafikkarte brauchen lange bis zum ersten Bild. Solange jemand den Grund liest, laeuft die Zeit nicht.
       if not Meldung(P) then N := N + 1;
-    until Result or (N >= 200) or (WaitForSingleObject(P, 0) = EINGETRETEN);
+    until Result or (N >= 900) or (WaitForSingleObject(P, 0) = EINGETRETEN);
     if not Result then begin
       TerminateProcess(P, 1);
       WaitForSingleObject(P, 5000);
