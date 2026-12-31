@@ -6,7 +6,7 @@ Dateien finden, während du tippst, und direkt in der Liste sehen, was deinen Sp
 
 <p><a href="https://github.com/LunoX-OS/files/releases/latest/download/Lunox-Files-Setup.exe"><img src=".github/bilder/laden-de.webp" height="44" alt="Lunox Files herunterladen"></a></p>
 
-**Verfügbar für Windows 11 mit 64 Bit.** Windows 10 ist nicht getestet. Kostenlos, ohne Konto, ohne Werbung.
+**Verfügbar für Windows 11 mit 64 Bit (Intel oder AMD).** Windows 10 ist nicht getestet. Kostenlos, ohne Konto, ohne Werbung.
 
 ## Was drinsteckt
 
@@ -14,7 +14,7 @@ Dateien finden, während du tippst, und direkt in der Liste sehen, was deinen Sp
 - **Ordnergrößen** direkt in der Liste.
 - **Tabs und Vorschau:** mehrere Ordner in einem Fenster, der Inhalt daneben.
 - **Ersetzt den Explorer**, wenn du das willst. Ein Schalter macht es an, derselbe Schalter holt den Explorer zurück.
-- **Dein Aussehen:** Farbe, Größe und Stil übernimmt Files aus [Lunox Deck](https://github.com/LunoX-OS/deck), falls du es benutzt.
+- **Dein Aussehen:** dieselben Looks wie in Deck, auch ohne Deck wählbar. Farbe, Größe und Stil übernimmt Files aus [Lunox Deck](https://github.com/LunoX-OS/deck), falls du es benutzt.
 
 Gut zu wissen, wenn Files den Explorer ersetzt: Verschwindet die Programmdatei, etwa weil ein Virenscanner sie löscht, öffnen sich Ordner erst wieder, wenn du Files neu installierst oder in Windows unter „Installierte Apps“ entfernst.
 
@@ -38,11 +38,7 @@ Lunox Files ist nicht signiert, denn ein Zertifikat kostet jedes Jahr Geld. Wind
 Get-FileHash Lunox-Files-Setup.exe
 ```
 
-Das Ergebnis muss mit der Zahl in `SHA256SUMS.txt` auf der [Release-Seite](https://github.com/LunoX-OS/files/releases/latest) übereinstimmen. Mit der [GitHub CLI](https://cli.github.com) prüfst du auch, dass GitHub die Datei aus diesem Quelltext gebaut hat:
-
-```powershell
-gh attestation verify Lunox-Files-Setup.exe --repo LunoX-OS/files
-```
+Das Ergebnis muss mit der Zahl in `SHA256SUMS.txt` auf der [Release-Seite](https://github.com/LunoX-OS/files/releases/latest) übereinstimmen. Das Setup baue ich auf meinem eigenen PC. Willst du dich darauf nicht verlassen, kannst du es aus diesem Quelltext [selbst bauen](#selbst-bauen).
 
 Schlägt dein Virenschutz an, schalte ihn nicht ab. Prüf die Zahl und [schreib mir, was gemeldet wurde](https://github.com/LunoX-OS/files/issues/new?template=2-bug.yml). Wenn du unsicher bist, starte die Datei nicht.
 
@@ -62,7 +58,7 @@ Du brauchst Windows mit 64 Bit, [Rust](https://rustup.rs) und die Visual Studio 
 cargo build --release --locked
 ```
 
-Das Setup entsteht mit [Inno Setup 7](https://jrsoftware.org/isinfo.php) aus den Skripten in [setup](setup). Der ganze Bau steht in [programm.yml](.github/workflows/programm.yml).
+Das Setup entsteht mit [Inno Setup 7](https://jrsoftware.org/isinfo.php) aus den Skripten in [setup](setup).
 
 ## Lizenz
 

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 eframe = "0.37"
+bytemuck = { version = "1.25", features = ["derive"] }
 egui = "0.37"
 flink-core = { path = "../crates/core" }
 flink-shell = { path = "../crates/shell" }

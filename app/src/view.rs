@@ -537,7 +537,7 @@ fn details_header(ui: &mut Ui, tab: &mut Tab, cx: &mut ListCtx, fitted: [f32; 4]
         }
         // Griff zum Verändern der Breite
         let grip = Rect::from_min_max(pos2(col.max.x - 6.0, col.min.y), pos2(col.max.x + 3.0, col.max.y));
-        let gresp = ui.interact(grip, ui.scope_id().with(("grip", i)), Sense::drag());
+        let gresp = ui.interact(grip, ui.scope_id().with(("grip", i)), Sense::click_and_drag());
         if gresp.hovered() || gresp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
             p.line_segment([pos2(col.max.x, col.min.y + 4.0), pos2(col.max.x, col.max.y - 4.0)], Stroke::new(2.0, accent()));

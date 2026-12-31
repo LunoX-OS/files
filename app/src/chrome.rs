@@ -770,7 +770,7 @@ pub fn sidebar(ui: &mut Ui, pins: &[String], places: &[(&'static str, PathBuf)],
     });
     // Geht die Liste unten weiter, läuft sie weich aus, statt mitten in der Schrift abzubrechen
     if aus.inner > aus.inner_rect.bottom() + 1.0 {
-        let ton = if theme::polar() && ui.visuals().dark_mode { pal().side } else if ui.visuals().dark_mode { Color32::from_rgb(0x17, 0x16, 0x19) } else { Color32::from_rgb(0xf4, 0xf0, 0xee) };
+        let ton = if theme::neu().is_some() || (theme::polar() && ui.visuals().dark_mode) { pal().side } else if ui.visuals().dark_mode { Color32::from_rgb(0x17, 0x16, 0x19) } else { Color32::from_rgb(0xf4, 0xf0, 0xee) };
         let r = aus.inner_rect.with_min_y(aus.inner_rect.bottom() - 28.0);
         let mut m = egui::Mesh::default();
         for (q, farbe) in [(r.left_top(), Color32::TRANSPARENT), (r.right_top(), Color32::TRANSPARENT), (r.right_bottom(), ton), (r.left_bottom(), ton)] {

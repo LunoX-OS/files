@@ -188,6 +188,17 @@ pub fn fmt_filetime(ft: u64) -> String {
     format!("{:02}.{:02}.{} {:02}:{:02}", local.wDay, local.wMonth, local.wYear, local.wHour, local.wMinute)
 }
 
+/// Sekunden seit 1970.
+pub fn unix() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Uhrzeit des Rechners als Kommazahl, 16,5 ist halb fünf.
+pub fn stunde() -> f32 {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    t.wHour as f32 + t.wMinute as f32 / 60.0
+}
+
 /// Monat 1 bis 12 nach der Uhr des Rechners.
 pub fn monat() -> u32 {
     unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wMonth as u32

@@ -6,8 +6,10 @@ use crate::gemeinsam::{self, Fehler, Felder, Gemeinsam, Stempel};
 use crate::grund;
 use crate::jahreszeit::NAMEN;
 use crate::relief::Werte;
+use crate::theme;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -32,13 +34,15 @@ pub struct Look {
     /// Tempo des Grundes und was in „Polarlicht“ fällt (`jahreszeit::NAMEN`).
     pub hg_tempo: f32,
     pub jahreszeit: &'static str,
+    /// Fertiger Look (`theme::FERTIG`), "" keiner. Ist einer gewählt, ist `stil` "polar".
+    pub fertig: &'static str,
 }
 
 pub const STILE: [&str; 3] = ["glas", "schlicht", "polar"];
 
 impl Default for Look {
     fn default() -> Self {
-        Look { hell: false, farbton: 0.0, relief: Werte::NORMAL, grund: grund::Werte::NORMAL, groesse: 100.0, stil: STILE[0], bewegung: 50.0, hg_tempo: 50.0, jahreszeit: NAMEN[0] }
+        Look { hell: false, farbton: 0.0, relief: Werte::NORMAL, grund: grund::Werte::NORMAL, groesse: 100.0, stil: STILE[0], bewegung: 50.0, hg_tempo: 50.0, jahreszeit: NAMEN[0], fertig: "" }
     }
 }
 
@@ -50,7 +54,8 @@ impl Look {
             "hintergrund": g.bild, "hg_staerke": g.staerke, "toenung": g.toenung, "unschaerfe": g.unschaerfe,
             "brechung": g.brechung, "schatten": g.schatten, "ecken": g.ecken,
             "groesse": self.groesse, "stil": self.stil, "bewegung": self.bewegung,
-            "hg_tempo": self.hg_tempo, "jahreszeit": self.jahreszeit });
+            "hg_tempo": self.hg_tempo, "jahreszeit": self.jahreszeit,
+            "look": self.fertig });
         v.as_object().cloned().unwrap_or_default()
     }
     fn aus(f: &Felder) -> Look {
@@ -78,6 +83,7 @@ impl Look {
             bewegung: zahl("bewegung", 100.0),
             hg_tempo: zahl("hg_tempo", 100.0),
             jahreszeit: wahl(f, "jahreszeit", &NAMEN),
+            fertig: wahl(f, "look", &theme::FERTIG),
         }
     }
 }
@@ -92,6 +98,14 @@ pub fn wahl(f: &Felder, name: &str, bekannt: &[&'static str]) -> &'static str {
 fn look(g: &Gemeinsam) -> Option<Look> {
     (g.aussehen().is_some() && g.folgt(KENNUNG).unwrap_or(true)).then(|| {
         let mut f = g.look(KENNUNG, &Look::default().felder());
+        // Wer hier selbst einen anderen Stil gewählt hat, bleibt dabei, bis er „Wie alle“ nimmt
+        let eigen = g.ausnahmen(KENNUNG);
+        if eigen.is_none_or(|a| !a.contains_key("look")) && eigen.and_then(|a| a.get("stil")).is_some_and(|s| s != "polar") {
+            f.insert("look".into(), "".into());
+        }
+        if f.get("look").and_then(Value::as_str).is_some_and(|l| theme::fertig_nr(l) > 0) {
+            f.insert("stil".into(), "polar".into());
+        }
         gemeinsam::wirksam(&mut f);
         Look::aus(&f)
     })
@@ -142,6 +156,8 @@ fn geduldig(mut f: impl FnMut() -> Result<(), Fehler>) {
 // ---------- Beobachten (läuft im Laufwerks-Faden mit, einmal je Sekunde) ----------
 
 static NEU: Mutex<Option<Option<Gemeinsam>>> = Mutex::new(None);
+/// Laufende Schreibvorgänge. Solange einer läuft, ist `NEU` womöglich älter als das, was das Fenster zeigt.
+static SCHREIBT: AtomicUsize = AtomicUsize::new(0);
 static WUNSCH: Mutex<Option<Felder>> = Mutex::new(None);
 
 /// Zuletzt gesehene Stände der beiden Dateien.
@@ -256,8 +272,22 @@ impl Stand {
                 return false;
             }
             if let Some(f) = self.auftrag() {
-                std::thread::spawn(f);
+                SCHREIBT.fetch_add(1, Ordering::SeqCst);
+                *NEU.lock().unwrap() = None;
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    f();
+                    // Frisch nachlesen: So kommt auch an, was andere inzwischen geändert haben
+                    if let Some(g) = ordner().and_then(|d| gemeinsam::lesen(&d).ok()) {
+                        *NEU.lock().unwrap() = Some(Some(g));
+                    }
+                    SCHREIBT.fetch_sub(1, Ordering::SeqCst);
+                    ctx.request_repaint();
+                });
             }
+        }
+        if SCHREIBT.load(Ordering::SeqCst) > 0 {
+            return false;
         }
         match NEU.lock().unwrap().take() {
             Some(d) if d != self.datei => {
@@ -302,6 +332,32 @@ pub fn steckbrief(schalter: &[(&str, &str, bool)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waehrend_des_schreibens_gilt_kein_alter_stand() {
+        let (mut s, ctx) = (Stand::default(), egui::Context::default());
+        *NEU.lock().unwrap() = Some(Some(Gemeinsam::default()));
+        SCHREIBT.store(1, Ordering::SeqCst);
+        assert!(!s.bild(&ctx) && s.datei.is_none());
+        SCHREIBT.store(0, Ordering::SeqCst);
+        assert!(s.bild(&ctx) && s.datei.is_some());
+    }
+
+    #[test]
+    fn gemeinsamer_look_gilt_ausser_bei_eigenem_stil() {
+        let o = std::env::temp_dir().join(format!("lunox-files-look-fertig-{}", std::process::id()));
+        std::fs::create_dir_all(&o).unwrap();
+        let g = |eigen: Value| {
+            std::fs::write(o.join("gemeinsam.json"), json!({ "fassung": 1, "aussehen": { "stil": "glas", "look": "kupfer" }, "apps": { KENNUNG: { "ausnahmen": eigen } } }).to_string()).unwrap();
+            gemeinsam::lesen(&o).unwrap()
+        };
+        let l = look(&g(json!({}))).unwrap();
+        assert_eq!((l.fertig, l.stil), ("kupfer", "polar"));
+        assert_eq!(look(&g(json!({ "stil": "schlicht" }))).unwrap().fertig, "");
+        assert_eq!(look(&g(json!({ "stil": "glas", "look": "nacht" }))).unwrap().fertig, "nacht");
+        assert_eq!(look(&g(json!({ "look": "" }))).unwrap().fertig, "");
+        let _ = std::fs::remove_dir_all(&o);
+    }
 
     #[test]
     fn folgt_ohne_eintrag_und_ausnahme_geht_vor() {

@@ -44,7 +44,7 @@ pub fn kennung(id: &str) -> &'static str {
 }
 
 /// Wovon die fertigen Bilder abhängen: Motiv, Stärke, Unschärfe, Farbton, hell.
-type Marke = (&'static str, u32, u32, u32, bool);
+type Marke = (&'static str, u32, u32, u32, bool, (u8, u32));
 type Paar = [ColorImage; 2];
 
 #[derive(Default)]
@@ -55,6 +55,104 @@ struct Stand {
     grad: f32,
     fertig: Option<(Marke, [TextureHandle; 2], f64)>,
     kommt: Option<(Marke, Receiver<Option<Paar>>)>,
+    wechsel: Option<Wechsel>,
+    /// Foto des Fensters vor dem Wechsel und seit wann es ausblendet
+    blende: Option<(TextureHandle, f64)>,
+}
+
+/// Ein Look, der gewählt ist, aber noch nicht gilt.
+struct Wechsel {
+    marke: Marke,
+    bild: Receiver<Option<Paar>>,
+    paar: Option<Paar>,
+    foto: Option<(Receiver<std::sync::Arc<ColorImage>>, std::time::Instant)>,
+}
+
+fn marke(w: &Werte, grad: f32, hell: bool, stand: (u8, u32)) -> Marke {
+    (w.bild, w.staerke.round() as u32, w.unschaerfe.round() as u32, grad.round() as u32, hell, stand)
+}
+
+/// Darf jetzt umgestellt werden? Bei einem anderen Look erst, wenn sein Bild fertig ist, damit Farben und
+/// Hintergrund zusammen wechseln. Bis dahin immer wieder fragen (`wartet`); der zuletzt gefragte Look gilt.
+pub fn bereit(ctx: &egui::Context, w: &Werte, grad: f32, hell: bool, stand: (u8, u32), neu: Option<theme::Neu>) -> bool {
+    let marke = marke(w, grad, hell, stand);
+    STAND.with_borrow_mut(|s| {
+        if s.fertig.as_ref().is_none_or(|f| (f.0 .0, f.0 .4, f.0 .5 .0) == (marke.0, marke.4, marke.5 .0)) {
+            s.wechsel = None;
+            return true;
+        }
+        if s.wechsel.as_ref().is_none_or(|v| v.marke != marke) {
+            let (tx, rx) = channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(rechnen(marke, neu));
+                ctx.request_repaint();
+            });
+            s.wechsel = Some(Wechsel { marke, bild: rx, paar: None, foto: None });
+        }
+        let Some(v) = &mut s.wechsel else { return true };
+        if v.paar.is_none() {
+            match v.bild.try_recv() {
+                Ok(Some(p)) => v.paar = Some(p),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                // ohne Bild gleich umstellen, sonst bliebe der Wechsel hängen
+                _ => {
+                    s.wechsel = None;
+                    return true;
+                }
+            }
+        }
+        let Some((foto, seit)) = &v.foto else {
+            let (tx, rx) = channel();
+            let neu_zeichnen = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |bild| {
+                let _ = tx.send(bild);
+                neu_zeichnen.request_repaint();
+            })));
+            v.foto = Some((rx, std::time::Instant::now()));
+            ctx.request_repaint();
+            return false;
+        };
+        let jetzt = ctx.input(|i| i.time);
+        match foto.try_recv() {
+            Ok(bild) => s.blende = Some((ctx.load_texture("look_blende", bild, TextureOptions::LINEAR), jetzt)),
+            // Ein verstecktes Fenster liefert kein Foto
+            Err(_) if seit.elapsed().as_millis() < 300 => {
+                ctx.request_repaint();
+                return false;
+            }
+            Err(_) => {}
+        }
+        if let Some(Wechsel { marke, paar: Some(p), .. }) = s.wechsel.take() {
+            s.fertig = Some((marke, p.map(|i| ctx.load_texture("grund", i, TextureOptions::LINEAR)), jetzt - 10.0));
+            // Eine ältere Rechnung, die noch läuft, darf es nicht überschreiben
+            s.kommt = None;
+        }
+        true
+    })
+}
+
+/// Läuft gerade ein Wechsel, der auf sein Bild wartet?
+pub fn wartet() -> bool {
+    an() && STAND.with_borrow(|s| s.wechsel.is_some())
+}
+
+/// Das Foto von vor dem Wechsel liegt über allem und blendet aus.
+fn blenden(ctx: &egui::Context) {
+    let ruhe = theme::dauer(ctx, 0.25) as f64;
+    let jetzt = ctx.input(|i| i.time);
+    STAND.with_borrow_mut(|s| {
+        let Some((foto, seit)) = &s.blende else { return };
+        let t = if ruhe > 0.0 { ((jetzt - seit) / ruhe) as f32 } else { 1.0 };
+        if t >= 1.0 {
+            s.blende = None;
+            return;
+        }
+        let ganz = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let oben = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("look_blende"));
+        ctx.layer_painter(oben).image(foto.id(), ctx.content_rect(), ganz, Color32::WHITE.gamma_multiply(1.0 - t.max(0.0)));
+        ctx.request_repaint();
+    });
 }
 thread_local!(static STAND: RefCell<Stand> = RefCell::default());
 
@@ -93,16 +191,17 @@ pub fn malen(ctx: &egui::Context, sichtbar: bool) {
     if !sichtbar {
         return;
     }
+    blenden(ctx);
     let hell = !theme::is_dark();
     let jetzt = ctx.input(|i| i.time);
     STAND.with_borrow_mut(|s| {
         let w = s.werte.unwrap_or(Werte::NORMAL);
-        let marke: Marke = (w.bild, w.staerke.round() as u32, w.unschaerfe.round() as u32, s.grad.round() as u32, hell);
+        let marke = marke(&w, s.grad, hell, theme::fertig_stand());
         if let Some((m, r)) = &s.kommt {
             match r.try_recv() {
                 Ok(paar) => {
                     if let Some(p) = paar {
-                        let seit = s.fertig.as_ref().map_or(jetzt, |f| f.2);
+                        let seit = s.fertig.as_ref().filter(|f| f.0 .5 .0 == m.5 .0).map_or(jetzt, |f| f.2);
                         s.fertig = Some((*m, p.map(|i| ctx.load_texture("grund", i, TextureOptions::LINEAR)), seit));
                     }
                     s.kommt = None;
@@ -115,8 +214,9 @@ pub fn malen(ctx: &egui::Context, sichtbar: bool) {
             let (tx, rx) = channel();
             s.kommt = Some((marke, rx));
             let ctx = ctx.clone();
+            let neu = theme::neu();
             std::thread::spawn(move || {
-                let _ = tx.send(rechnen(marke));
+                let _ = tx.send(rechnen(marke, neu));
                 ctx.request_repaint();
             });
         }
@@ -128,7 +228,11 @@ pub fn malen(ctx: &egui::Context, sichtbar: bool) {
     let uv = Rect::from_min_max(ort(r.min, r), ort(r.max, r));
     p.image(bild, r, uv, Color32::WHITE.gamma_multiply(t));
     // Ein Hauch Schatten hält Name, Tabs und Statuszeile lesbar
-    let ton = if hell { Color32::from_rgb(0xf4, 0xef, 0xec) } else { Color32::from_rgb(8, 7, 9) };
+    let ton = match theme::neu() {
+        Some(n) => n.pal.base,
+        None if hell => Color32::from_rgb(0xf4, 0xef, 0xec),
+        None => Color32::from_rgb(8, 7, 9),
+    };
     verlauf(&p, r.with_max_y(r.top() + crate::titlebar::BAR_H), fade(ton, 0.55), Color32::TRANSPARENT);
     verlauf(&p, r.with_min_y(r.bottom() - FUSS), Color32::TRANSPARENT, fade(ton, 0.65));
     if let Some((art, bewegt)) = faellt() {
@@ -150,7 +254,9 @@ fn verlauf(p: &Painter, r: Rect, oben: Color32, unten: Color32) {
 }
 /// Bild 0 scharf, 1 weich, dazu wie weit es eingeblendet ist.
 fn textur(i: usize, jetzt: f64, ruhe: f64) -> Option<(egui::TextureId, f32)> {
-    STAND.with_borrow(|s| s.fertig.as_ref().map(|f| (f.1[i].id(), if ruhe > 0.0 { ((jetzt - f.2) / ruhe).clamp(0.0, 1.0) as f32 } else { 1.0 })))
+    // Das Bild eines anderen Looks läge unter der neuen Tönung und blitzt: bis das neue gerechnet ist, nur die Grundfarbe
+    let look = theme::fertig_stand().0;
+    STAND.with_borrow(|s| s.fertig.as_ref().filter(|f| f.0 .5 .0 == look).map(|f| (f.1[i].id(), if ruhe > 0.0 { ((jetzt - f.2) / ruhe).clamp(0.0, 1.0) as f32 } else { 1.0 })))
 }
 /// Fensterstelle im Bild (16:9, füllt das Fenster, überstehendes fällt weg).
 fn ort(q: Pos2, fenster: Rect) -> Pos2 {
@@ -213,7 +319,11 @@ pub fn tafel(p: &Painter, r: Rect, aktiv: bool) {
     if let Some((bild, t)) = textur(1, ctx.input(|i| i.time), theme::dauer(ctx, 0.25) as f64) {
         let fenster = ctx.content_rect();
         let fein = 0.5 / ctx.pixels_per_point();
-        let (farbe, a) = if polar && !hell { (Color32::from_rgb(0x2a, 0x66, 0x74), 0.52) } else { toenung(w.toenung, hell) };
+        let (farbe, a) = match theme::neu() {
+            Some(n) => (n.glas, glas_deckung(hell)),
+            None if polar && !hell => (theme::ton(Color32::from_rgb(0x2a, 0x66, 0x74)), 0.52),
+            None => toenung(w.toenung, hell),
+        };
         let breit = RAND.min(r.width() / 2.0).min(r.height() / 2.0);
         // Von außen nach innen; der erste Ring läuft aus und glättet die Kante
         let stufen = [-fein, fein, 1.5, 3.5, 6.0, 9.0, SCHRIFT_AB, 16.0, 20.0, breit];
@@ -265,11 +375,11 @@ pub fn tafel(p: &Painter, r: Rect, aktiv: bool) {
         let (h, d) = (r.size() / 2.0, q - r.center());
         let g = ((d.x * 0.5 + d.y * 0.866) / (h.x * 0.5 + h.y * 0.866) * 0.5 + 0.5).clamp(0.0, 1.0);
         // „Polarlicht“: Mint in den beiden Ecken, sonst Weiß
-        if polar && !hell {
+        if polar && !hell && theme::neu().is_none() {
             let t = ((d.x / h.x + d.y / h.y) * 0.25 + 0.5).clamp(0.0, 1.0);
             let mint = ((0.09 - t).max(0.0) / 0.09).max((0.26 - (t - 0.75).abs() * 2.0).max(0.0) * 2.0).min(1.0);
             let weiss = Color32::WHITE.gamma_multiply(if t < 0.3 { 0.34 - 0.8 * t } else if t > 0.88 { 0.6 } else { 0.08 });
-            return weiss.lerp_to_gamma(Color32::from_rgb(126, 233, 201), mint);
+            return weiss.lerp_to_gamma(theme::ton(Color32::from_rgb(126, 233, 201)), mint);
         }
         let k = if g < 0.22 { 0.50 - 0.35 * g / 0.22 } else if g < 0.6 { 0.15 - 0.075 * (g - 0.22) / 0.38 } else { 0.075 + 0.225 * (g - 0.6) / 0.4 };
         Color32::WHITE.gamma_multiply(if hell { (k * 1.7).min(1.0) } else { k })
@@ -285,9 +395,10 @@ pub fn tafel(p: &Painter, r: Rect, aktiv: bool) {
 
 // ---------- Umfärben ----------
 
-fn rechnen((id, staerke, unschaerfe, grad, hell): Marke) -> Option<Paar> {
+fn rechnen((id, staerke, unschaerfe, grad, hell, (nr, _)): Marke, neu: Option<theme::Neu>) -> Option<Paar> {
+    let neu = neu.filter(|_| id == POLAR);
     let roh = if id == POLAR {
-        polarlicht(hell)
+        neu.and_then(|n| crate::look_grund::bild(n.nr, &n.grund)).unwrap_or_else(|| polarlicht(hell, nr as usize))
     } else {
         image::load_from_memory_with_format(BILDER.iter().find(|b| b.0 == id)?.1, image::ImageFormat::Jpeg).ok()?.into_rgb8()
     };
@@ -296,7 +407,7 @@ fn rechnen((id, staerke, unschaerfe, grad, hell): Marke) -> Option<Paar> {
     let linear = anzeige.map(|v| v.powf(2.2));
     // Der Deckel aus `fertig` in bilder.wgsl: gespeichert ist Stärke 100
     let k = (staerke as f32 / 100.0).powf(1.5);
-    let mut px = Vec::with_capacity(b * h);
+    let mut px: Vec<[f32; 3]> = Vec::with_capacity(b * h);
     for (y, zeile) in roh.as_raw().chunks_exact(b * 3).enumerate() {
         let tief = y as f32 / h as f32;
         for p in zeile.chunks_exact(3) {
@@ -331,17 +442,28 @@ fn rechnen((id, staerke, unschaerfe, grad, hell): Marke) -> Option<Paar> {
         weich = verwischen(&weich, hb, hh, radius);
         weich = verwischen(&weich, hh, hb, radius);
     }
-    let blass = theme::lunox_faint(hell);
-    weich.iter_mut().for_each(|c| *c = lesbar(*c, blass, hell));
+    if let Some(n) = neu {
+        // Scharf liegen nur Name, Tabs und Statuszeile darauf, weich die Listen unter der Scheibe
+        je_punkt(&mut px, |c| *c = gedimmt(*c, n.pal.faint, n.pal.base, 1.0, 0.0));
+        let (licht, anteil) = schicht(SCHRIFT_AB, hell);
+        je_punkt(&mut weich, |c| *c = gedimmt(*c, n.pal.faint, n.glas, licht, glas_deckung(hell) * anteil));
+    } else {
+        let blass = theme::lunox_faint(hell);
+        weich.iter_mut().for_each(|c| *c = lesbar(*c, blass, hell));
+    }
     Some([als_bild(&px, b, h), als_bild(&weich, hb, hh)])
 }
 fn p_roh(p: &[u8]) -> [f32; 3] {
     [0, 1, 2].map(|i| p[i] as f32 / 255.0)
 }
 /// Grund von „Polarlicht“ (`fs_polar` in grund.wgsl von Lunox Deck): Petrol, Licht oben rechts und unten links.
-fn polarlicht(hell: bool) -> image::RgbImage {
+fn polarlicht(hell: bool, nr: usize) -> image::RgbImage {
     let farbe = |x: u32| [(x >> 16) as u8 as f32, (x >> 8) as u8 as f32, x as u8 as f32];
-    let [grund, unten, oben] = if hell { [0xcee4eb, 0xb9d9e3, 0xf4fcfe] } else { [0x031b21, 0x00313c, 0x003f4d] }.map(farbe);
+    let [grund, unten, oben] = if hell { [0xcee4eb, 0xb9d9e3, 0xf4fcfe] } else { [0x031b21, 0x00313c, 0x003f4d] }.map(|x| {
+        let [r, g, b] = farbe(x).map(|v| v as u8);
+        let c = theme::ton_fuer(nr, Color32::from_rgb(r, g, b));
+        [c.r() as f32, c.g() as f32, c.b() as f32]
+    });
     image::RgbImage::from_fn(640, 360, |x, y| {
         let (x, y) = (x as f32 * 2.5, y as f32 * 2.5);
         let fleck = |mx: f32, my: f32, hx: f32, hy: f32| (1.0 - ((x - mx) / hx).hypot((y - my) / hy)).clamp(0.0, 1.0);
@@ -351,6 +473,32 @@ fn polarlicht(hell: bool) -> image::RgbImage {
             (a + (oben[i] - a) * r).round() as u8
         }))
     })
+}
+/// Deckkraft der Scheibe in den sechs neuen Looks.
+fn glas_deckung(hell: bool) -> f32 {
+    if hell { 0.7 } else { 0.6 }
+}
+/// `f` auf jeden Punkt, verteilt auf alle Kerne: So wartet der Wechsel des Looks kaum.
+fn je_punkt(v: &mut [[f32; 3]], f: impl Fn(&mut [f32; 3]) + Sync) {
+    let teil = v.len().div_ceil(std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
+    std::thread::scope(|s| {
+        for stueck in v.chunks_mut(teil) {
+            let f = &f;
+            s.spawn(move || stueck.iter_mut().for_each(f));
+        }
+    });
+}
+/// Zur Zielfarbe hin, bis die blasseste Schrift darauf lesbar ist: Bild mal `licht`, darüber `ziel` mit `deckung`.
+fn gedimmt(mut c: [f32; 3], blass: Color32, ziel: Color32, licht: f32, deckung: f32) -> [f32; 3] {
+    let hin = [ziel.r(), ziel.g(), ziel.b()].map(|x| x as f32 / 255.0);
+    for _ in 0..60 {
+        let [r, g, b] = c.map(|x| (x * licht * 255.0).round() as u8);
+        if theme::contrast(blass, Color32::from_rgb(r, g, b).lerp_to_gamma(ziel, deckung)) >= 4.5 {
+            break;
+        }
+        c = std::array::from_fn(|i| c[i] + (hin[i] - c[i]) * 0.08);
+    }
+    c
 }
 /// Farbe, die bei klarstem Glas hinter der Schrift ankommt.
 fn dahinter(c: [f32; 3], hell: bool) -> Color32 {
@@ -419,6 +567,28 @@ fn blatt(c: [f32; 3], y: f32) -> [f32; 3] {
 mod tests {
     use super::*;
 
+    /// Ein anderer Look gilt erst mit seinem Bild; wer zurückklickt, bekommt sofort den alten.
+    #[test]
+    fn look_wechselt_erst_mit_dem_bild() {
+        let ctx = egui::Context::default();
+        let w = Werte { bild: POLAR, ..Werte::NORMAL };
+        assert!(bereit(&ctx, &w, 0.0, false, (0, 0), None), "ohne Bild gleich");
+        let leer = ctx.load_texture("t", ColorImage::filled([1, 1], Color32::BLACK), TextureOptions::LINEAR);
+        STAND.with_borrow_mut(|s| s.fertig = Some((marke(&w, 0.0, false, (0, 0)), [leer.clone(), leer], 0.0)));
+        let offen = || STAND.with_borrow(|s| s.wechsel.is_some());
+        assert!(!bereit(&ctx, &w, 0.0, false, (3, 0), None) && offen());
+        assert!(bereit(&ctx, &w, 0.0, false, (0, 0), None) && !offen());
+        // Hell und dunkel wechseln ebenso erst mit dem Bild
+        assert!(!bereit(&ctx, &w, 0.0, true, (0, 0), None));
+        // Fertig gerechnet und ohne Foto (verstecktes Fenster): nach kurzer Frist doch
+        let ende = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !bereit(&ctx, &w, 0.0, false, (4, 0), None) {
+            assert!(std::time::Instant::now() < ende);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(STAND.with_borrow(|s| s.fertig.as_ref().map(|f| f.0 .5 .0)), Some(4));
+    }
+
     /// Schwächste Schrift auf der ungünstigsten Stelle jedes Motivs, in jedem Farbton, bei ganz klarem Glas.
     #[test]
     fn schrift_bleibt_auf_jedem_motiv_lesbar() {
@@ -426,7 +596,7 @@ mod tests {
             for id in BILDER.iter().map(|b| &b.0).chain([&POLAR]) {
                 s.spawn(move || {
                     for (hell, grad) in [false, true].into_iter().flat_map(|h| [0, 60, 120, 180, 240, 300].map(|g| (h, g))) {
-                        let [_, weich] = rechnen((id, 100, 0, grad, hell)).unwrap();
+                        let [_, weich] = rechnen((id, 100, 0, grad, hell, (0, 0)), None).unwrap();
                         let k = weich.pixels.iter().step_by(7).map(|p| {
                             let grund = dahinter([p.r(), p.g(), p.b()].map(|x| x as f32 / 255.0), hell);
                             theme::contrast(theme::lunox_faint(hell), grund)
@@ -443,7 +613,7 @@ mod tests {
     fn schrift_bleibt_auf_polarlicht_lesbar() {
         theme::set_look(theme::LUNOX);
         theme::set_polar(true);
-        let [_, weich] = rechnen((POLAR, 100, 50, 0, false)).unwrap();
+        let [_, weich] = rechnen((POLAR, 100, 50, 0, false, (0, 0)), None).unwrap();
         let pl = pal();
         let rot = theme::readable(Color32::from_rgb(255, 58, 66), pl.field);
         let k = weich.pixels.iter().step_by(7).map(|p| {

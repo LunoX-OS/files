@@ -6,7 +6,7 @@ A file manager that finds things while you type and shows right in the list what
 
 <p><a href="https://github.com/LunoX-OS/files/releases/latest/download/Lunox-Files-Setup.exe"><img src=".github/bilder/laden-en.webp" height="44" alt="Download Lunox Files"></a></p>
 
-**Available for Windows 11, 64-bit.** Windows 10 is not tested. The app speaks German only for now. Free, no account, no ads.
+**Available for Windows 11, 64-bit (Intel or AMD).** Windows 10 is not tested. The app speaks German only for now. Free, no account, no ads.
 
 ## What's inside
 
@@ -14,7 +14,7 @@ A file manager that finds things while you type and shows right in the list what
 - **Folder sizes** right in the list.
 - **Tabs and preview:** several folders in one window, the content next to them.
 - **Replaces Explorer** if you want it to. One switch turns it on, the same switch brings Explorer back.
-- **Your look:** Files follows the color, size and style you set in [Lunox Deck](https://github.com/LunoX-OS/deck), if you use it.
+- **Your look:** the same looks as in Deck, also without Deck. Files follows the color, size and style you set in [Lunox Deck](https://github.com/LunoX-OS/deck), if you use it.
 
 Good to know if Files replaces Explorer: If the program file disappears, for example because an antivirus deletes it, folders only open again once you reinstall Files or remove it in Windows under “Installed apps”.
 
@@ -38,11 +38,7 @@ Lunox Files is not signed, because a certificate costs money every year. So Wind
 Get-FileHash Lunox-Files-Setup.exe
 ```
 
-The result has to match the number in `SHA256SUMS.txt` on the [release page](https://github.com/LunoX-OS/files/releases/latest). With the [GitHub CLI](https://cli.github.com) you can also check that GitHub built this file from this source code:
-
-```powershell
-gh attestation verify Lunox-Files-Setup.exe --repo LunoX-OS/files
-```
+The result has to match the number in `SHA256SUMS.txt` on the [release page](https://github.com/LunoX-OS/files/releases/latest). I build the setup on my own PC. If you would rather not rely on that, [build it yourself](#build-it-yourself) from this source code.
 
 If your antivirus complains, don't switch it off. Check the number and [tell me what it said](https://github.com/LunoX-OS/files/issues/new?template=2-bug.yml). If you are not sure, don't run it.
 
@@ -62,7 +58,7 @@ You need 64-bit Windows, [Rust](https://rustup.rs) and the Visual Studio Build T
 cargo build --release --locked
 ```
 
-The setup is made with [Inno Setup 7](https://jrsoftware.org/isinfo.php) from the scripts in [setup](setup). The whole build is in [programm.yml](.github/workflows/programm.yml).
+The setup is made with [Inno Setup 7](https://jrsoftware.org/isinfo.php) from the scripts in [setup](setup).
 
 ## License
 

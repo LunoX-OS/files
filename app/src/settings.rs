@@ -90,6 +90,8 @@ pub struct Settings {
     /// Stil „Polarlicht“ im Look „Lunox“, solange kein gemeinsamer Look gilt.
     #[serde(default = "ja")]
     pub polar: bool,
+    /// Fertiger Look in „Polarlicht“ (`theme::FERTIG`), solange kein gemeinsamer Look gilt.
+    pub fertig: String,
     /// Was darin fällt: "auto", "winter", "fruehling", "sommer", "herbst" oder "aus".
     #[serde(default)]
     pub jahreszeit: String,
@@ -148,6 +150,7 @@ impl Default for Settings {
             einfuehrung: true,
             git_ja: Vec::new(),
             polar: true,
+            fertig: String::new(),
             jahreszeit: "auto".into(),
             bewegt: false,
             polar_gesetzt: false,

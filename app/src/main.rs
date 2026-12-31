@@ -5,6 +5,7 @@ mod chrome;
 mod devshot;
 mod fassung;
 mod foldercolor;
+mod grafik;
 mod gemeinsam;
 mod dirsize;
 mod gitstat;
@@ -14,6 +15,8 @@ mod picker;
 mod forward;
 mod grund;
 mod jahreszeit;
+mod look_grund;
+mod looks;
 mod icons;
 mod intro;
 mod look;
@@ -131,16 +134,19 @@ struct SysPanel {
     msg: Option<String>,
 }
 
+/// Merker im Menü „Ansicht und Layout“: Es zeigt gerade nur die Regler der Knöpfe.
+fn regler_seite() -> egui::Id {
+    egui::Id::unique("regler_seite")
+}
+
 /// Aussehen anwenden: im Look „Lunox" der gemeinsame Look, falls es einen gibt, sonst das eigene.
 fn apply_look(ctx: &egui::Context, s: &Settings, shared: &look::Stand) {
     let l = shared_look(s, shared);
     let polar = theme::look() == theme::LUNOX && l.map_or(s.polar, |l| l.stil == "polar");
-    theme::set_polar(polar);
-    theme::apply(ctx, l.map_or(s.light, |l| l.hell), s.accent, l.map(|l| l.farbton));
-    relief::setzen(l.map_or_else(|| own_relief(s), |l| l.relief));
-    // `bewegung` 0: nichts blendet oder gleitet
-    let ruhe = if l.is_some_and(|l| l.bewegung < 1.0) { 0.0 } else { egui::Style::default().animation_time };
-    ctx.global_style_mut(|s| s.animation_time = ruhe);
+    let hell = l.map_or(s.light, |l| l.hell);
+    let fertig = if polar { theme::fertig_nr(l.map_or(s.fertig.as_str(), |l| l.fertig)) } else { 0 };
+    let farbton = l.map_or(theme::GRUNDTON[fertig], |l| l.farbton);
+    let (unix, stunde) = (sys::unix(), sys::stunde());
     let mut g = l.map_or(grund::Werte::NORMAL, |l| l.grund);
     let mut zeit = None;
     if polar {
@@ -149,8 +155,21 @@ fn apply_look(ctx: &egui::Context, s: &Settings, shared: &look::Stand) {
         let bewegt = s.bewegt && l.is_none_or(|l| l.bewegung >= 1.0 && l.hg_tempo > 0.0);
         zeit = jahreszeit::art(name, sys::monat()).map(|a| (a, bewegt));
     }
+    let grad = l.map_or_else(|| theme::hue_of((s.accent as usize).min(theme::ACCENTS.len() - 1)), |l| l.farbton);
+    // Ein anderer Look: Farben und Hintergrund wechseln zusammen, sobald sein Bild gerechnet ist
+    let neu = theme::neu_wunsch(fertig, hell, farbton, unix, stunde);
+    if grund::an() && !grund::bereit(ctx, &g, grad, hell, theme::stand_fuer(fertig, unix), neu) {
+        return;
+    }
+    theme::set_polar(polar);
+    theme::set_fertig(fertig, hell, farbton, unix, stunde);
+    theme::apply(ctx, hell, s.accent, l.map(|l| (l.farbton - theme::GRUNDTON[fertig]).rem_euclid(360.0)));
+    relief::setzen(l.map_or_else(|| own_relief(s), |l| l.relief));
+    // `bewegung` 0: nichts blendet oder gleitet
+    let ruhe = if l.is_some_and(|l| l.bewegung < 1.0) { 0.0 } else { egui::Style::default().animation_time };
+    ctx.global_style_mut(|s| s.animation_time = ruhe);
     grund::jahreszeit(zeit);
-    grund::setzen(g, l.map_or_else(|| theme::hue_of(theme::accent_index() as usize), |l| l.farbton));
+    grund::setzen(g, grad);
 }
 
 /// Vergrößerung aus der gemeinsamen Größe aller Lunox-Programme, 1.0 ohne.
@@ -561,12 +580,41 @@ impl App {
         let l = shared_look(&self.settings, &self.shared);
         let mut polar = l.map_or(self.settings.polar, |l| l.stil == "polar");
         if relief::schalter(ui, &mut polar, "Polarlicht").changed() {
-            self.change_look(ui.ctx(), |s| s.polar = polar, |l| l.stil = if polar { "polar" } else { "glas" });
+            self.change_look(ui.ctx(), |s| (s.polar, s.fertig) = (polar, String::new()), |l| {
+                let n = theme::fertig_nr(l.fertig);
+                if theme::GRUNDTON[n] != 0.0 && l.farbton == theme::GRUNDTON[n] {
+                    l.farbton = 0.0;
+                }
+                (l.stil, l.fertig) = (if polar { "polar" } else { "glas" }, "");
+            });
         }
         if polar {
+            // Die zehn Looks in Zeilen, die auch ins schmale Fenster passen
+            let jetzt = theme::fertig_nr(shared_look(&self.settings, &self.shared).map_or(self.settings.fertig.as_str(), |l| l.fertig)).max(1);
+            let zeilen: [(&str, usize, &[&str]); 3] = [
+                ("looks-a", 1, &["Polarlicht", "Lunox", "Morgen", "Nacht"]),
+                ("looks-b", 5, &["Himmel", "Kupfer", "Schwarz"]),
+                ("looks-c", 8, &["Nordlicht", "Cover", "Porzellan"]),
+            ];
+            for (salz, ab, namen) in zeilen {
+                let hier = jetzt.checked_sub(ab).filter(|i| *i < namen.len());
+                if let Some(i) = relief::umschalter(ui, salz, namen, hier) {
+                    let (n, id) = (ab + i, theme::FERTIG[ab + i]);
+                    self.change_look(ui.ctx(), |s| (s.polar, s.fertig) = (true, id.into()), |l| (l.stil, l.fertig, l.farbton) = ("polar", id, theme::GRUNDTON[n]));
+                }
+            }
+            ui.set_max_width(280.0);
+            match theme::FERTIG[jetzt] {
+                "himmel" => _ = ui.weak("Sonne und Mond nach der Uhrzeit, immer klarer Himmel über der Mitte Deutschlands."),
+                "cover" => _ = ui.weak("Files kennt das Titelbild der Musik nicht und zeigt deshalb ruhige Farben."),
+                _ => {}
+            }
             let jetzt = l.map_or(self.settings.jahreszeit.as_str(), |l| l.jahreszeit);
             let jetzt = jahreszeit::NAMEN.iter().position(|n| *n == jetzt).or(Some(0));
-            if let Some(i) = relief::umschalter(ui, "jahreszeit", &["Auto", "Winter", "Frühl.", "Sommer", "Herbst", "Aus"], jetzt) {
+            let zeit = jetzt.unwrap_or(0);
+            let oben = relief::umschalter(ui, "jahreszeit", &["Auto", "Winter", "Frühl."], Some(zeit).filter(|z| *z < 3));
+            let unten = relief::umschalter(ui, "jahreszeit2", &["Sommer", "Herbst", "Aus"], zeit.checked_sub(3));
+            if let Some(i) = oben.or(unten.map(|i| i + 3)) {
                 let n = jahreszeit::NAMEN[i];
                 self.change_look(ui.ctx(), |s| s.jahreszeit = n.into(), |l| l.jahreszeit = n);
             }
@@ -576,22 +624,34 @@ impl App {
         }
         ui.add_space(4.0);
         // zugeklappt: Sonst füllt das Menü fast die ganze Fensterhöhe
-        ui.collapsing("Knöpfe anpassen (Doppelklick: normal)", |ui| {
-            let mut w = shared_look(&self.settings, &self.shared).map_or_else(|| own_relief(&self.settings), |l| l.relief);
-            let before = w;
-            let n = relief::Werte::NORMAL;
-            relief::regler(ui, "Tiefe", &mut w.tiefe, n.tiefe);
-            relief::regler(ui, "Glanz", &mut w.glanz, n.glanz);
-            relief::regler(ui, "Licht", &mut w.licht, n.licht);
-            relief::regler(ui, "Ecken", &mut w.ecken, n.ecken);
-            if w != before {
-                self.change_look(
-                    ui.ctx(),
-                    |s| (s.relief, s.relief_glanz, s.relief_licht, s.relief_ecken) = (w.tiefe, w.glanz, w.licht, w.ecken),
-                    |l| l.relief = w,
-                );
-            }
-        });
+        if ui.button("Knöpfe anpassen …").clicked() {
+            ui.data_mut(|d| d.insert_temp(regler_seite(), true));
+        }
+    }
+
+    /// Die vier Regler füllen das Menü allein: Neben oder unter dem Rest passen sie nicht ins kleine Fenster.
+    fn regler_ui(&mut self, ui: &mut egui::Ui) {
+        // sonst behält die Tafel die Breite des Menüs: dessen Knöpfe füllen die ganze Breite
+        ui.set_max_width(290.0);
+        ui.label(egui::RichText::new("Knöpfe anpassen (Doppelklick: normal)").size(12.0).weak());
+        let mut w = shared_look(&self.settings, &self.shared).map_or_else(|| own_relief(&self.settings), |l| l.relief);
+        let before = w;
+        let n = relief::Werte::NORMAL;
+        relief::regler(ui, "Tiefe", &mut w.tiefe, n.tiefe);
+        relief::regler(ui, "Glanz", &mut w.glanz, n.glanz);
+        relief::regler(ui, "Licht", &mut w.licht, n.licht);
+        relief::regler(ui, "Ecken", &mut w.ecken, n.ecken);
+        if w != before {
+            self.change_look(
+                ui.ctx(),
+                |s| (s.relief, s.relief_glanz, s.relief_licht, s.relief_ecken) = (w.tiefe, w.glanz, w.licht, w.ecken),
+                |l| l.relief = w,
+            );
+        }
+        ui.add_space(4.0);
+        if ui.button("Zurück").clicked() {
+            ui.data_mut(|d| d.remove::<bool>(regler_seite()));
+        }
     }
 
     /// Schalter, die Lunox OS von außen umstellen darf. Unbekanntes und falsche Werte werden übergangen.
@@ -695,6 +755,7 @@ impl App {
                 }
             }
         }
+        grafik::bild();
         self.frames = self.frames.saturating_add(1);
         let Some(pid) = self.after else { return };
         if self.frames < 3 {
@@ -1327,6 +1388,17 @@ impl eframe::App for App {
         if self.shared.bild(&ctx) {
             apply_look(&ctx, &self.settings, &self.shared);
         }
+        if grund::wartet() {
+            apply_look(&ctx, &self.settings, &self.shared);
+        }
+        // Der Himmel stellt sich alle zehn Minuten nach, aber nur, solange das Fenster zeichnet
+        let (_, stempel) = theme::fertig_stand();
+        if theme::neu().is_some() && stempel != 0 {
+            if stempel != (sys::unix() / 600) as u32 {
+                apply_look(&ctx, &self.settings, &self.shared);
+            }
+            ctx.request_repaint_after(Duration::from_secs(600));
+        }
         self.polar_einmal(&ctx);
         if theme::geraet() {
             theme::backdrop(&ctx);
@@ -1435,50 +1507,70 @@ impl eframe::App for App {
                         }
                     }
                     let r = theme::icon_button(ui, "layout", theme::Glyph::Layout, bs, true, false).on_hover_text("Ansicht und Layout");
-                    egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    let menue = egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         ui.set_min_width(260.0);
-                        let mut split = self.panes.len() > 1;
-                        if relief::schalter(ui, &mut split, "Zwei Bereiche   F3").changed() {
-                            self.toggle_split();
+                        if ui.data(|d| d.get_temp::<bool>(regler_seite())).unwrap_or(false) {
+                            self.regler_ui(ui);
+                            return;
                         }
-                        relief::schalter(ui, &mut self.settings.preview, "Vorschau   Alt+P");
-                        relief::schalter(ui, &mut self.settings.show_hidden, "Versteckte Dateien");
-                        relief::schalter(ui, &mut self.settings.compact, "Kompakt (engere Zeilen)");
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new("Aussehen (Lunox auch hell, die anderen nur dunkel)").size(12.0).weak());
-                        if let Some(i) = relief::umschalter(ui, "looks", &theme::LOOKS, Some(self.settings.look as usize)) {
-                            self.settings.look = i as u8;
-                        }
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new("Größe der Oberfläche   Strg +/−").size(12.0).weak());
-                        let stufen = [0.75f32, 0.85, 0.9, 1.0, 1.15];
-                        let jetzt = stufen.iter().position(|v| (self.settings.ui_scale - v).abs() < 0.02);
-                        if let Some(i) = relief::umschalter(ui, "groesse", &["75 %", "85 %", "90 %", "100 %", "115 %"], jetzt) {
-                            self.settings.ui_scale = stufen[i];
-                        }
-                        ui.add_space(2.0);
-                        let mut light = self.is_light();
-                        if relief::schalter(ui, &mut light, "Helles Design").changed() {
-                            self.set_light(ui.ctx(), light);
-                        }
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new("Akzentfarbe").size(12.0).weak());
-                        ui.horizontal(|ui| {
-                            for (i, (name, col)) in theme::ACCENTS.iter().enumerate() {
-                                let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
-                                let on = theme::accent() == *col;
-                                let p = ui.painter();
-                                p.circle_filled(rect.center(), 9.0, *col);
-                                if on || resp.hovered() {
-                                    p.circle_stroke(rect.center(), 12.0, egui::Stroke::new(1.5, if on { *col } else { theme::pal().weak }));
-                                }
-                                if resp.on_hover_text(*name).clicked() {
-                                    self.set_accent(ui.ctx(), i as u8);
-                                }
+                        // Zwei Spalten: Untereinander passt es nicht ins kleine Fenster, und scrollen soll hier niemand
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                            let mut split = self.panes.len() > 1;
+                            if relief::schalter(ui, &mut split, "Zwei Bereiche   F3").changed() {
+                                self.toggle_split();
                             }
+                            relief::schalter(ui, &mut self.settings.preview, "Vorschau   Alt+P");
+                            relief::schalter(ui, &mut self.settings.show_hidden, "Versteckte Dateien");
+                            relief::schalter(ui, &mut self.settings.compact, "Kompakt (engere Zeilen)");
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("Aussehen (Lunox auch hell, die anderen nur dunkel)").size(12.0).weak());
+                            if let Some(i) = relief::umschalter(ui, "looks", &theme::LOOKS, Some(self.settings.look as usize)) {
+                                self.settings.look = i as u8;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("Größe der Oberfläche   Strg +/−").size(12.0).weak());
+                            let stufen = [0.75f32, 0.85, 0.9, 1.0, 1.15];
+                            let jetzt = stufen.iter().position(|v| (self.settings.ui_scale - v).abs() < 0.02);
+                            if let Some(i) = relief::umschalter(ui, "groesse", &["75 %", "85 %", "90 %", "100 %", "115 %"], jetzt) {
+                                self.settings.ui_scale = stufen[i];
+                            }
+                            ui.add_space(2.0);
+                            let mut light = self.is_light();
+                            if relief::schalter(ui, &mut light, "Helles Design").changed() {
+                                self.set_light(ui.ctx(), light);
+                            }
+                            if theme::neu().is_none() || shared_look(&self.settings, &self.shared).is_some() {
+                                ui.add_space(4.0);
+                                ui.label(egui::RichText::new("Akzentfarbe").size(12.0).weak());
+                                ui.horizontal(|ui| {
+                                    for (i, (name, col)) in theme::ACCENTS.iter().enumerate() {
+                                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                                        let on = theme::accent() == *col;
+                                        let p = ui.painter();
+                                        p.circle_filled(rect.center(), 9.0, *col);
+                                        if on || resp.hovered() {
+                                            p.circle_stroke(rect.center(), 12.0, egui::Stroke::new(1.5, if on { *col } else { theme::pal().weak }));
+                                        }
+                                        if resp.on_hover_text(*name).clicked() {
+                                            self.set_accent(ui.ctx(), i as u8);
+                                        }
+                                    }
+                                });
+                            }
+                            });
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                // enger: Mit offenen Reglern muss es auch ins kleinste Fenster passen
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                self.look_ui(ui);
+                            });
                         });
-                        self.look_ui(ui);
                     });
+                    // zu: beim nächsten Öffnen wieder das Menü, nicht die Regler
+                    if menue.is_none() {
+                        ui.data_mut(|d| d.remove::<bool>(regler_seite()));
+                    }
                     let light = self.is_light();
                     let r = theme::icon_button(ui, "hell", if light { theme::Glyph::Moon } else { theme::Glyph::Sun }, bs, true, false)
                         .on_hover_text(if light { "Dunkles Design" } else { "Helles Design" });
@@ -1897,6 +1989,7 @@ fn main() -> eframe::Result {
             options,
             Box::new(move |cc| {
                 let (settings, picker, cmd) = start.take().ok_or("Start schon verbraucht")?;
+                grafik::beobachten(cc);
                 let mut app = App::new(cc, settings, secondary, picker, after);
                 if standby { picker::wait_for_dialog(cc.egui_ctx.clone()); }
                 // Ordner oder Suche von der Befehlszeile (z. B. Doppelklick auf einen Ordner)
@@ -1909,12 +2002,20 @@ fn main() -> eframe::Result {
         )
     };
     let vorgegeben = std::env::var_os("WGPU_BACKEND").is_some();
-    let mut gestartet = versuch((!vorgegeben).then_some(eframe::wgpu::Backends::GL));
-    // Ohne Grafiktreiber (virtuelle Maschine, Fernzugriff, frischer PC) gibt es kein OpenGL, DirectX 12
-    // geht dort trotzdem. eframe behält die Ereignisschleife, darum klappt ein zweiter Lauf im selben Prozess.
-    if gestartet.is_err() && !vorgegeben {
-        gestartet = versuch(Some(eframe::wgpu::Backends::DX12));
-    }
+    let seit = Instant::now();
+    let lauf = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut gestartet = versuch((!vorgegeben).then_some(eframe::wgpu::Backends::GL));
+        // Ohne Grafiktreiber (virtuelle Maschine, Fernzugriff, frischer PC) gibt es kein OpenGL, DirectX 12
+        // geht dort trotzdem. eframe behält die Ereignisschleife, darum klappt ein zweiter Lauf im selben Prozess.
+        if gestartet.is_err() && !vorgegeben {
+            gestartet = versuch(Some(eframe::wgpu::Backends::DX12));
+        }
+        gestartet
+    }));
+    let gestartet = lauf.unwrap_or_else(|panik| {
+        let fenster = std::env::args().nth(1).as_deref() == Some("--fenster");
+        grafik::abgestuerzt(panik, !secondary && !devshot::an(), fenster && !devshot::an(), seit.elapsed())
+    });
     if let Err(e) = &gestartet {
         // bliebe es sonst stumm
         titlebar::meldung(&format!("Lunox Files kann nicht starten: {e}"));
