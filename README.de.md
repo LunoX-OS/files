@@ -4,7 +4,11 @@
 
 Dateien finden, während du tippst, und direkt in der Liste sehen, was deinen Speicher frisst. Gehört zur [Lunox-Familie](https://github.com/LunoX-OS), läuft aber auch allein.
 
-<p><a href="https://github.com/LunoX-OS/files/releases/latest/download/Lunox-Files-Setup.exe"><img src=".github/bilder/laden-de.webp" height="44" alt="Lunox Files herunterladen"></a></p>
+<p><a href="https://github.com/LunoX-OS/.github/releases/latest/download/Lunox-Setup.exe"><img src=".github/bilder/laden-de.webp" height="44" alt="Lunox herunterladen"></a></p>
+
+Der Knopf lädt ein Setup für alle Lunox-Programme. Öffne die Datei und kreuz Lunox Files an, dazu, was du sonst noch magst. Um den Quelltext oben auf dieser Seite musst du dich nicht kümmern.
+
+**Zum ersten Mal hier?** [Schritt für Schritt vom Herunterladen bis zum ersten Start](https://github.com/LunoX-OS/.github/blob/main/profile/README.de.md#so-kommst-du-an-lunox)
 
 **Verfügbar für Windows 11 mit 64 Bit (Intel oder AMD).** Windows 10 ist nicht getestet. Kostenlos, ohne Konto, ohne Werbung.
 
@@ -32,13 +36,15 @@ Du brauchst dafür ein kostenloses GitHub-Konto, und was du dort schreibst, ist 
 
 ## Download prüfen
 
-Lunox Files ist nicht signiert, denn ein Zertifikat kostet jedes Jahr Geld. Windows sagt deshalb wahrscheinlich „Unbekannter Herausgeber“ oder „Der Computer wurde durch Windows geschützt“. Bevor du auf **Weitere Informationen** und **Trotzdem ausführen** klickst, öffne PowerShell im Download-Ordner:
+Edge hält den Download vielleicht erst einmal zurück und sagt, die Datei werde „häufig nicht heruntergeladen“. So geht es jeder neuen Datei, die noch kaum jemand geladen hat. Über die drei Punkte neben dem Eintrag in der Download-Liste kannst du sie behalten.
+
+Lunox Files ist nicht signiert, denn ein Zertifikat kostet jedes Jahr Geld. Windows sagt deshalb wahrscheinlich „Unbekannter Herausgeber“ oder „Der Computer wurde durch Windows geschützt“. Bevor du auf **Weitere Informationen** und **Trotzdem ausführen** klickst, prüf, ob du die richtige Datei hast. So geht das: Öffne deinen Download-Ordner, klick mit der rechten Maustaste auf eine freie Stelle und wähle den Eintrag mit „Terminal“. In das Fenster, das aufgeht, kopierst du diese Zeile und drückst Enter. Sie ändert nichts, sie rechnet nur eine Prüfzahl aus, die praktisch nur diese eine Datei hat:
 
 ```powershell
-Get-FileHash Lunox-Files-Setup.exe
+Get-FileHash Lunox-Setup.exe
 ```
 
-Das Ergebnis muss mit der Zahl in `SHA256SUMS.txt` auf der [Release-Seite](https://github.com/LunoX-OS/files/releases/latest) übereinstimmen. Das Setup baue ich auf meinem eigenen PC. Willst du dich darauf nicht verlassen, kannst du es aus diesem Quelltext [selbst bauen](#selbst-bauen).
+Das Ergebnis muss mit der Zahl in `SHA256SUMS.txt` auf der [Release-Seite](https://github.com/LunoX-OS/.github/releases/latest) übereinstimmen. Das Setup baue ich auf meinem eigenen PC. Willst du dich darauf nicht verlassen, kannst du es aus diesem Quelltext [selbst bauen](#selbst-bauen).
 
 Schlägt dein Virenschutz an, schalte ihn nicht ab. Prüf die Zahl und [schreib mir, was gemeldet wurde](https://github.com/LunoX-OS/files/issues/new?template=2-bug.yml). Wenn du unsicher bist, starte die Datei nicht.
 
@@ -48,7 +54,7 @@ Beende Lunox Files ganz, auch neben der Uhr, falls dort ein Symbol ist. Dann lad
 
 Nach einem Update kann deine Firewall noch einmal nach Lunox Files fragen und das Programm so lange blockieren, weil sich die Datei geändert hat. Beim Testen von Lunox Deck hat die Firewall von Avira das getan. Prüf erst die Zahl vom neuen Setup, wie oben beschrieben, und entscheide dann selbst.
 
-Los wirst du Lunox Files in Windows unter „Installierte Apps“. Deine Einstellungen bleiben in `%APPDATA%` in Ordnern, die mit „Lunox“ anfangen. Soll alles weg, lösch sie auch.
+Los wirst du Lunox Files in Windows unter „Installierte Apps“. Deine Einstellungen bleiben in `%APPDATA%` in Ordnern, die mit „Lunox“ anfangen. Dahin kommst du, wenn du `%APPDATA%` oben in die Adresszeile des Explorers schreibst und Enter drückst. Soll alles weg, lösch diese Ordner auch.
 
 ## Selbst bauen
 
@@ -58,7 +64,7 @@ Du brauchst Windows mit 64 Bit, [Rust](https://rustup.rs) und die Visual Studio 
 cargo build --release --locked
 ```
 
-Das Setup entsteht mit [Inno Setup 7](https://jrsoftware.org/isinfo.php) aus den Skripten in [setup](setup).
+Das Setup entsteht mit [Inno Setup 7](https://jrsoftware.org/isinfo.php) aus den Skripten in [setup](setup). Das gemeinsame Setup packt die Setups aller Programme zusammen, [sein Skript liegt hier](https://github.com/LunoX-OS/.github/tree/main/setup).
 
 ## Lizenz
 

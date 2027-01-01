@@ -5,6 +5,7 @@
 ; Auf Wunsch: Sperre (Name, an dem das Programm merkt, dass es schon laeuft, mehrere mit Komma), Meldet (Kennung vor „-bereit“ und „-setup“, wenn sie anders heisst), StartMit (Angabe, die bei jedem Start vorn steht), Autostart2 (zweiter Eintrag beim Start mit Windows), VorDemEntfernen (Angabe fuer das Programm),
 ;             Klassen (Schluessel unter HKCU\Software\Classes, mit | getrennt, die das Programm auf sich umstellen kann. Beim Entfernen geht weg, was dann noch auf die exe zeigt),
 ;             Helfer (Fensterklasse eines Teils, der als eigener Prozess aus derselben exe laeuft und das Programm ueberlebt), HelferName und HelferStart (Angabe, die ihn startet) gehoeren dazu,
+;             Zumachen (Fensterklassen, mit | getrennt. Beim Entfernen bekommt eine nach der anderen ein gewoehnliches Schliessen, damit sich das Programm selbst beendet),
 ;             Karten (Ordner mit geladenen Strassenkarten. Beim Entfernen wird gefragt, ob sie mit weg sollen. Vorgabe: Nein),
 ;             Signieren (Name des Signierwerkzeugs), Probe (eigener Name, beruehrt das echte Programm nicht)
 
@@ -99,6 +100,13 @@ en.KartenWeg=This PC still has %1 MB of street maps that you downloaded with %2:
 de.KartenDa=Einige Straßenkarten ließen sich nicht löschen. Sie liegen hier: %1
 en.KartenDa=Some street maps could not be deleted. You can find them here: %1
 #endif
+
+[Dirs]
+; Beim Entfernen leer? Dann auch weg, egal welches Programm den Ordner angelegt hat. Mit Dateien darin bleibt er.
+Name: "{app}"; Flags: uninsalwaysuninstall
+Name: "{app}\Entfernen"; Flags: uninsalwaysuninstall
+; Muss zuletzt stehen: Beim Entfernen geht es von hinten nach vorn, und nach einem Update kaeme dieser sonst zu spaet dran
+Name: "{app}\Entfernen\{#Id}"; Flags: uninsalwaysuninstall
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; DestName: "{#Zeigt}.exe"; Flags: ignoreversion
@@ -436,6 +444,8 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then Exit;
+  // Daran erkennt das gemeinsame Setup, welches Entfernen hier liegt, auch wenn die Fassung des Programms dieselbe ist
+  RegWriteDWordValue(HKCU64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#Id}_is1', 'Lunox Setup', 2);
   if StehtFenster then begin
     Erledigt := True;
     SicherungWeg;
@@ -540,6 +550,40 @@ begin
   if KartenMB(Ordner, '*.pmtiles') > 0 then SuppressibleMsgBox(FmtMessage(CustomMessage('KartenDa'), [Ordner]), mbInformation, MB_OK, IDOK);
 end;
 #endif
+#ifdef Zumachen
+// BOOL ist in Inno kein Boolean
+function Zusehen(H: HWND): Boolean;
+begin
+  if IsWindowVisible(H) then Result := True else Result := False;
+end;
+// Wie ein Klick auf das X: Das Programm speichert selbst und darf auch Nein sagen, wenn noch etwas Ungespeichertes offen ist.
+// Deshalb jede nur einmal bitten, ein zweites Mal hiesse „trotzdem“. Falsch: Es will offen bleiben.
+function VonSelbstZu: Boolean;
+var
+  Teile: TArrayOfString;
+  H: HWND;
+  I, N: Integer;
+  Sichtbar: Boolean;
+begin
+  Result := False;
+  Teile := StringSplit('{#Zumachen}', ['|'], stExcludeEmpty);
+  for I := 0 to GetArrayLength(Teile) - 1 do begin
+    H := FindWindowByClassName(Teile[I]);
+    if H = 0 then Continue;
+    Sichtbar := Zusehen(H);
+    PostMessage(H, SCHLIESSEN, 0, 0);
+    // Eine laufende Aufnahme wird dabei noch fertig geschrieben
+    for N := 1 to 75 do begin
+      if FindWindowByClassName(Teile[I]) = 0 then Break;
+      // Nur weggelegt („Beim Schliessen weiterlaufen“): Darauf zu warten bringt nichts
+      if Sichtbar and (N > 25) and not Zusehen(H) then Exit;
+      Sleep(200);
+    end;
+    if FindWindowByClassName(Teile[I]) <> 0 then Exit;
+  end;
+  Result := True;
+end;
+#endif
 // Erst nach der Rueckfrage: Wer dort abbricht, behaelt alles, wie es war
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 #if defined(VorDemEntfernen) && !defined(Probe)
@@ -549,6 +593,12 @@ var
 begin
   if CurUninstallStep <> usUninstall then Exit;
   Exe := ExpandConstant('{app}\{#Zeigt}.exe');
+#if defined(Zumachen) && !defined(Probe)
+  if not VonSelbstZu then begin
+    SuppressibleMsgBox(NochOffen, mbError, MB_OK, IDOK);
+    Abort;
+  end;
+#endif
 #if defined(VorDemEntfernen) && !defined(Probe)
   // Nie in der Probe: Es stellt Windows wirklich um. Das Programm beendet damit auch, was von ihm noch laeuft.
   Exec(Exe, '{#VorDemEntfernen}', '', SW_HIDE, ewWaitUntilTerminated, Wert);

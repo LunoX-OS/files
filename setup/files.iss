@@ -15,3 +15,7 @@
 WizardImageFile=seite.png
 WizardSmallImageFile=klein.png
 WizardSmallImageBackColor=none
+; Ohne diese Zeilen kaeme im dunklen Windows das Standardbild von Inno Setup
+WizardImageFileDynamicDark=seite.png
+WizardSmallImageFileDynamicDark=klein.png
+WizardSmallImageBackColorDynamicDark=none
