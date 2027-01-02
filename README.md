@@ -70,9 +70,9 @@ The setup is made with [Inno Setup 7](https://jrsoftware.org/isinfo.php) from th
 
 Copyright (C) 2026 Lutrix09
 
-Lunox Files is free software under the [GNU General Public License, version 3](LICENSE) (GPL-3.0-only). You may use, change and share it. If you share it, changed or not, the same license applies and the source code has to come with it. There is no warranty.
+All rights reserved. The source code is here so that you can see what Lunox Files does. You may use Lunox Files, read the code, and build and change it for yourself. You may not pass it on, changed or unchanged, or use the code in something you publish or sell, unless I allow it in writing. Linking to this page is always welcome. There is no warranty. The full text is in [LICENSE](LICENSE).
 
-The name Lunox and the logos are not part of that. A changed version needs its own name and logo, has to say that it was changed, and has to name Lutrix09 as the author of the original. These are additional terms under section 7 of the GPL.
+Everything published here under the GPL-3.0, up to Lunox 1.1, stays under the GPL-3.0.
 
 The 24 background images in app/res/hg are self-made, rendered with the shader from Lunox OS, shader/bilder.wgsl. The same license applies to them.
 

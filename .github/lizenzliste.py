@@ -9,21 +9,16 @@ from pathlib import Path
 ZIEL = "x86_64-pc-windows-msvc"
 NAMEN = re.compile(r"^(un)?(licen[sc]e|copying|notice|copyright)", re.I)
 ORDNER = ("licenses", "licences", "license")
-# Lizenzen, die zur GPL-3.0 passen. Alles andere bricht ab, bis es jemand angesehen hat
+# Lizenzen, die ein Programm mit eigener Lizenz erlauben. Alles andere bricht ab, bis es jemand angesehen hat
 PASST = {"MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "BSL-1.0", "Unicode-3.0", "Unlicense", "0BSD",
          "CC0-1.0", "CDLA-Permissive-2.0", "OFL-1.1", "Ubuntu-font-1.0"}
 VERMERK = """Copyright (C) 2026 Lutrix09
 
-This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License
-as published by the Free Software Foundation, version 3.
+All rights reserved. You may download, use and read Lunox, and build and change it for your own use. Passing it on,
+changed or unchanged, needs written permission from Lutrix09. Versions published earlier under the GPL-3.0 stay under the GPL-3.0.
+There is no warranty. The full text is in the file LICENSE.
 
-This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty
-of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-Additional terms under section 7 of the GNU General Public License: No rights are granted to use the name Lunox or the logos.
-Modified versions must use their own name and logo, must be marked as modified, and must name Lutrix09 as the author of the original."""
+The parts by others listed below keep their own licenses. Nothing above limits the rights those licenses give you."""
 OHNE = ("tests", "test", "benches", "examples", "sqlcipher", "target")
 
 
@@ -140,7 +135,7 @@ def main():
 
     fremd = [f'{p["name"]} {p["version"]} ({p["license"]})' for p in pakete if not all(PASST & set(t) for t in zerlege(p["license"]))]
     if fremd:
-        raise SystemExit("Passt vielleicht nicht zur GPL-3.0, bitte prüfen: " + ", ".join(fremd))
+        raise SystemExit("Passt vielleicht nicht zur Lizenz von Lunox, bitte prüfen: " + ", ".join(fremd))
 
     def wahl(p):  # im Überblick sagen, welche Lizenz gilt, wenn nicht jede passt
         t = zerlege(p["license"])
@@ -171,7 +166,7 @@ def main():
 
     adresse = os.environ.get("GITHUB_REPOSITORY")
     z = [titel, "", VERMERK, "", *([f"Quelltext: https://github.com/{adresse}", ""] if adresse else []),
-         "Der vollständige Text der GPL-3.0 steht ganz unten.", "", "",
+         "Der vollständige Text steht ganz unten oder im Programm unter „Lizenzen“.", "", "",
          f"{titel} enthält freie Software anderer. Diese Liste nennt Pakete und Lizenzen.", "",
          f"ÜBERSICHT ({len(pakete)} Pakete und die Rust-Standardbibliothek)", "", "Paket | Version | Lizenz | Quelle",
          f'Rust-Standardbibliothek | {lauf("rustc", "-V").split()[1]} | MIT OR Apache-2.0 | https://github.com/rust-lang/rust']
@@ -190,7 +185,7 @@ def main():
         z += ["", "=" * 72, *dict.fromkeys(wer), "=" * 72, "", t]
     # Bindet das Programm LICENSE schon selbst ein, reicht das
     if not any(re.search(r'include_str!\("[./]*LICENSE"\)', lies(q)) for q in Path(".").glob("**/*.rs") if "target" not in q.parts):
-        z += ["", "=" * 72, f"{titel} (GPL-3.0-only)", "=" * 72, "", lies("LICENSE")]
+        z += ["", "=" * 72, titel, "=" * 72, "", lies("LICENSE")]
     ausgabe.parent.mkdir(parents=True, exist_ok=True)
     ausgabe.write_text("\n".join(z) + "\n", "utf-8", newline="\n")
     print(f"{ausgabe}: {len(pakete)} Pakete, {len(bloecke)} Texte, {ausgabe.stat().st_size // 1024} KB")

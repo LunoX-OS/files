@@ -941,7 +941,7 @@ impl App {
                     self.settings.einfuehrung = true;
                 }
                 ui.collapsing("Lizenzen", |ui| {
-                    ui.label(egui::RichText::new("Lunox Files: GPL-3.0, Lutrix09").small());
+                    ui.label(egui::RichText::new("Lunox Files: © Lutrix09, Weitergeben nicht erlaubt").small());
                     egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                         ui.label(egui::RichText::new("Stil der Knöpfe nach „bti4-neu“:").small());
                         ui.label(egui::RichText::new(include_str!("../res/lizenzen/bti4-neu.txt")).weak().small());
